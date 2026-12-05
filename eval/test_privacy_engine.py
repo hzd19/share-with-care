@@ -1,0 +1,251 @@
+import json
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+import requests
+
+from core import (
+    ActionDecision,
+    AudienceScope,
+    AuthorizationStatus,
+    CheckRequest,
+    CheckStatus,
+    ConfirmRequest,
+    OllamaConfig,
+    OllamaPrivacyClient,
+    PrivacyEngine,
+    ShareContext,
+    compute_text_hash,
+    load_ollama_config_from_env,
+    scan_residual_risks,
+    scan_text,
+)
+from core.confirmation import ConfirmationError, ConfirmationManager
+
+
+PHONE = "13812345678"
+RAW_TEXT = f"12月6日14:30集合，联系{PHONE}。"
+REVISED_TEXT = "12月6日14:30集合。"
+
+
+def _request(raw_text: str = RAW_TEXT) -> CheckRequest:
+    return CheckRequest(
+        raw_text=raw_text,
+        context=ShareContext(
+            purpose="通知集合",
+            audience_scope=AudienceScope.COURSE_TEAM,
+            authorization=AuthorizationStatus.UNAUTHORIZED,
+        ),
+    )
+
+
+def _phone_risk(action: str) -> dict[str, str]:
+    return {
+        "span_text": PHONE,
+        "category": "direct_identifier",
+        "severity": "high",
+        "recommended_action": action,
+        "reason": "根据群内通知的需要处理联系方式。",
+    }
+
+
+def _result(revised_text: str, *risks: dict[str, str]) -> dict[str, Any]:
+    return {
+        "risks": list(risks),
+        "revised_text": revised_text,
+        "kept_summary": ["集合安排"],
+        "omitted_summary": [],
+    }
+
+
+@pytest.fixture
+def post(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    callback = Mock()
+    monkeypatch.setattr("core.llm_client.requests.post", callback)
+    return callback
+
+
+def _respond(post: Mock, content: str, status_code: int = 200) -> None:
+    response = requests.Response()
+    response.status_code = status_code
+    response._content = json.dumps({"message": {"content": content}}).encode()
+    post.return_value = response
+
+
+def test_ollama_config_loads_dotenv_and_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    load = Mock()
+    monkeypatch.setattr("core.llm_client.load_dotenv", load)
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+    assert load_ollama_config_from_env() == OllamaConfig()
+    load.assert_called_once_with()
+
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:12345")
+    monkeypatch.setenv("OLLAMA_MODEL", "test-model")
+    assert load_ollama_config_from_env() == OllamaConfig("http://localhost:12345", "test-model")
+
+
+@pytest.mark.parametrize(
+    ("context", "question_topics"),
+    [
+        (ShareContext(), ["目的", "受众"]),
+        (ShareContext(purpose=" ", audience_scope=AudienceScope.COURSE_TEAM), ["目的"]),
+        (ShareContext(purpose="通知集合", audience=" "), ["受众"]),
+    ],
+)
+def test_clarification_does_not_call_llm(context: ShareContext, question_topics: list[str]) -> None:
+    client = Mock()
+    result = PrivacyEngine(client).check(CheckRequest(raw_text=RAW_TEXT, context=context))
+
+    assert result.status is CheckStatus.NEEDS_CLARIFICATION
+    assert len(result.clarification_questions) == len(question_topics)
+    assert all(
+        topic in question for topic, question in zip(question_topics, result.clarification_questions)
+    )
+    client.analyze.assert_not_called()
+
+
+def test_rule_scan_returns_exact_ordered_spans() -> None:
+    spans = [
+        PHONE,
+        "139****1234",
+        "11010519491231002X",
+        "学号： ST_202601",
+        "student+test@example.edu.cn",
+        "宿舍：A栋305",
+        "紫荆5号楼321室",
+        "南区2号楼401室",
+    ]
+    text = "📢" + "，".join(spans) + "。订单2138123456789"
+    risks = scan_text(text)
+
+    assert [risk.span_text for risk in risks] == spans
+    for risk in risks:
+        assert risk.start_idx == text.index(risk.span_text)
+        assert risk.end_idx == risk.start_idx + len(risk.span_text)
+        assert text[risk.start_idx : risk.end_idx] == risk.span_text
+        assert risk.source == "rule"
+
+    reviewed = scan_residual_risks(text, allowed_spans={PHONE})
+    assert [risk.span_text for risk in reviewed] == spans[1:]
+    assert all(risk.source == "review" for risk in reviewed)
+
+
+def test_revision_parses_thinking_and_fenced_json(post: Mock) -> None:
+    request = _request(RAW_TEXT + " 学号：AB202612")
+    body = _result(REVISED_TEXT, _phone_risk("omit"))
+    body["omitted_summary"] = ["手机号", "学号"]
+    _respond(post, f"<think>分析\n过程</think>\n```json\n{json.dumps(body)}\n```")
+    result = PrivacyEngine(OllamaPrivacyClient(OllamaConfig())).check(request)
+
+    assert result.status is CheckStatus.REVISION_SUGGESTED
+    assert result.revised_text == REVISED_TEXT
+    assert result.draft_content_hash == compute_text_hash(REVISED_TEXT)
+    assert result.kept_summary == ["集合安排"]
+    assert result.omitted_summary == ["手机号", "学号"]
+    assert [(risk.span_text, risk.source) for risk in result.risks] == [
+        (PHONE, "llm"),
+        ("学号：AB202612", "rule"),
+    ]
+    assert result.risks[0].start_idx == request.raw_text.index(PHONE)
+    assert result.review is not None and result.review.passed
+    assert result.review.info_loss_warnings == []
+
+    post.assert_called_once()
+    assert post.call_args.args == ("http://127.0.0.1:11434/api/chat",)
+    kwargs = post.call_args.kwargs
+    assert kwargs["timeout"] == 60
+    assert kwargs["allow_redirects"] is False
+    payload = kwargs["json"]
+    assert payload["model"] == "qwen3.5:4b"
+    assert payload["stream"] is payload["think"] is False
+    assert payload["format"] == "json"
+    assert payload["options"] == {"temperature": 0.1}
+    context = json.loads(payload["messages"][1]["content"])
+    assert context["purpose"] == request.context.purpose
+    assert context["audience"] == request.context.audience
+    assert context["audience_scope"] == "course_team"
+    assert context["authorization"] == "unauthorized"
+    assert context["raw_text"] == request.raw_text
+    assert [risk["span_text"] for risk in context["rule_risks"]] == [PHONE, "学号：AB202612"]
+
+
+def test_residual_pii_prevents_confirmation(post: Mock) -> None:
+    _respond(post, json.dumps(_result(RAW_TEXT)))
+    result = PrivacyEngine(OllamaPrivacyClient(OllamaConfig())).check(_request())
+
+    assert result.status is CheckStatus.REVISION_SUGGESTED
+    assert result.review is not None and not result.review.passed
+    assert [risk.span_text for risk in result.review.residual_risks] == [PHONE]
+    assert result.review.residual_risks[0].start_idx == RAW_TEXT.index(PHONE)
+    manager = ConfirmationManager({"course"})
+    manager.register_draft(result)
+    with pytest.raises(ConfirmationError, match="did not pass review"):
+        manager.confirm(
+            ConfirmRequest(
+                draft_id=result.draft_id,
+                final_text=RAW_TEXT,
+                target_group_alias="course",
+                user_acknowledged=True,
+            )
+        )
+
+
+def test_keep_allows_original_span_to_pass_review(post: Mock) -> None:
+    _respond(post, json.dumps(_result(RAW_TEXT, _phone_risk("keep"))))
+    request = _request()
+    request.context.authorization = AuthorizationStatus.AUTHORIZED
+    result = PrivacyEngine(OllamaPrivacyClient(OllamaConfig())).check(request)
+
+    assert result.status is CheckStatus.PASS_READY
+    assert result.review is not None and result.review.passed
+    assert result.risks[0].recommended_action is ActionDecision.KEEP
+    assert result.draft_content_hash == compute_text_hash(RAW_TEXT)
+
+
+@pytest.mark.parametrize(
+    ("revised_text", "warning_topics"),
+    [("集合。", ["日期或时间"]), ("  ", ["为空", "日期或时间"])],
+)
+def test_over_deletion_warns_without_failing_privacy_review(
+    post: Mock, revised_text: str, warning_topics: list[str]
+) -> None:
+    _respond(post, json.dumps(_result(revised_text)))
+    result = PrivacyEngine(OllamaPrivacyClient(OllamaConfig())).check(_request())
+
+    assert result.status is CheckStatus.REVISION_SUGGESTED
+    assert result.review is not None and result.review.passed
+    assert result.draft_content_hash == compute_text_hash(revised_text)
+    assert len(result.review.info_loss_warnings) == len(warning_topics)
+    assert all(
+        topic in warning for topic, warning in zip(warning_topics, result.review.info_loss_warnings)
+    )
+
+
+@pytest.mark.parametrize(
+    "failure", ["network", "timeout", "http", "redirect", "bad_json", "bad_schema", "bad_risk"]
+)
+def test_ollama_error_fails_closed(
+    post: Mock, caplog: pytest.LogCaptureFixture, failure: str
+) -> None:
+    if failure == "network":
+        post.side_effect = requests.ConnectionError(RAW_TEXT)
+    elif failure == "timeout":
+        post.side_effect = requests.Timeout(RAW_TEXT)
+    elif failure in {"http", "redirect"}:
+        _respond(post, json.dumps(_result(RAW_TEXT)), 503 if failure == "http" else 307)
+    else:
+        content = {
+            "bad_json": RAW_TEXT,
+            "bad_schema": json.dumps({"revised_text": RAW_TEXT}),
+            "bad_risk": json.dumps(_result(RAW_TEXT, _phone_risk("unknown"))),
+        }[failure]
+        _respond(post, content)
+    result = PrivacyEngine(OllamaPrivacyClient(OllamaConfig())).check(_request())
+
+    post.assert_called_once()
+    assert result.status is CheckStatus.BLOCKED_ERROR
+    assert result.revised_text is result.review is result.draft_content_hash is None
+    assert result.error_message and RAW_TEXT not in result.error_message
+    assert RAW_TEXT not in caplog.text

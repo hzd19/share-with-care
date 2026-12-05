@@ -1,5 +1,13 @@
 """Share with Care 核心模块导出。"""
 
+from core.llm_client import (
+    LLMClientError,
+    OllamaConfig,
+    OllamaPrivacyClient,
+    load_ollama_config_from_env,
+)
+from core.privacy_engine import PrivacyEngine
+from core.rule_checker import scan_residual_risks, scan_text
 from core.schemas import (
     SCHEMA_VERSION,
     ActionDecision,
@@ -35,6 +43,10 @@ __all__ = [
     "CheckStatus",
     "ConfirmRequest",
     "ConfirmToken",
+    "LLMClientError",
+    "OllamaConfig",
+    "OllamaPrivacyClient",
+    "PrivacyEngine",
     "ReviewReport",
     "RiskCategory",
     "RiskItem",
@@ -44,4 +56,7 @@ __all__ = [
     "SendStatus",
     "ShareContext",
     "compute_text_hash",
+    "load_ollama_config_from_env",
+    "scan_residual_risks",
+    "scan_text",
 ]
