@@ -1,0 +1,13 @@
+# 核心 HTTP 请求与环境变量管理（Ollama 本地调用 + 飞书 Webhook 发送）
+requests>=2.32.0
+python-dotenv>=1.0.1
+PyYAML>=6.0.2
+
+# 结构化数据契约校验（请求/风险项/确认令牌）
+pydantic>=2.9.0
+
+# V1 本地检查与确认网页界面
+gradio>=5.0.0
+
+# 转发安全测试与单元测试
+pytest>=8.0.0
