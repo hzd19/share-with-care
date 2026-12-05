@@ -1,0 +1,182 @@
+# 分享有界 · Share with Care
+
+**面向校园飞书协作的分享前隐私检查 Agent**  
+**A Pre-Sharing Contextual Privacy Check Agent for Campus Feishu Collaboration**
+
+[中文说明](#中文说明) | [English](#english)
+
+---
+
+<a id="中文说明"></a>
+## 中文说明
+
+### 1. 项目目的
+
+在高校课程项目、社团组织与科研协作中，师生经常需要将一段聊天记录或通知文本转发给新的个人或群聊。原始会话中的个人信息（如姓名、学号、手机号、宿舍地址、健康状况等）未必适合新的接收范围：
+
+* **手动删改**依赖个人经验，容易遗漏隐性或组合型隐私；
+* **传统规则脱敏**缺乏上下文理解，往往“一刀切”过度删减，破坏沟通本身；
+* **直接调用公网云端大模型**则可能把尚未脱敏的第三方隐私再次上传外泄。
+
+**分享有界（Share with Care）** 的目标是在“保护隐私”与“保留必要信息”之间做出**情境化权衡**：结合**分享目的、目标受众与授权情况**，在本地识别风险、解释理由、生成修改稿，并经用户明确确认后，再将最终稿安全送达目标飞书群。
+
+#### 效果示意
+
+> **原文**：`小林因抑郁症治疗，本周无法参加。任务由小周接手，电话 138****1234。`  
+> **情境**：转发至「跨组协作群」，目的为「说明任务交接」，电话未确认授权。  
+> **建议修改稿**：`小林本周无法参加，任务由小周接手。`  
+> **修改依据**：保留「人员安排」；省略「具体病因（与交接无关）」与「联系电话（未确认共享授权）」。
+
+---
+
+### 2. 核心功能
+
+1. **情境澄清（Receive & Clarify）**  
+   仅处理用户主动提交的文本；当缺失分享目的、目标受众或授权信息时，主动追问补全，不盲目改写。
+2. **本地识别与可解释改写（Detect & Revise Locally）**  
+   采用「规则检查器 + 本地小参数隐私模型（Ollama）」协同工作，定位直接标识符、准标识符与敏感属性，逐条给出风险位置与修改理由，并生成建议稿与保留/省略摘要。
+3. **二次复查（Dual-Pass Review）**  
+   在交付给用户前自动复查修改稿，同时防范**高危隐私残留**与**必要事实丢失**。
+4. **强人工确认与受控发送（Confirm & Deliver）**  
+   * 目标群采用后端别名白名单映射（前端不接触真实 Webhook 凭据）；
+   * 用户确认后签发一次性确认令牌，绑定最终稿哈希与目标群——**一旦修改文本或切换目标群，旧确认自动失效**；
+   * 发送超时或网络异常时明确提示人工核对，绝不盲目自动重发。
+
+---
+
+### 3. 系统框架与隐私边界
+
+```mermaid
+flowchart LR
+    A["交互入口<br/>V1: 本地网页 / V2: 飞书机器人"] --> B["编排与强确认状态机<br/>追问澄清 · 草稿哈希 · 一次性令牌"]
+    B --> C["本地隐私检查引擎 (不出端)<br/>规则检测 + 本地 LLM + 二次复查"]
+    C --> B
+    B -- "用户显式确认最终稿与目标群" --> D["受控发送适配器<br/>群别名白名单 · 签名推送"]
+    D --> E["目标飞书群<br/>工作人员群 / 模拟公开群"]
+```
+
+* **V1 路线（本地网页 + 飞书群 Webhook）**：原文与风险分析全程留在用户本机（Ollama），仅用户确认后的终稿经飞书 Webhook 推送至指定测试群，严格满足**原文不出端**。
+* **V2 扩展（飞书企业自建应用机器人）**：通过官方 SDK 长连接与交互卡片支持在飞书内直接私聊检查与确认（最小权限仅申请单聊读取与机器人发送）；在此模式下原文会经过飞书通道，但不经过第三方大模型云端，系统会在交互中如实告知该数据边界。
+
+---
+
+### 4. 伦理与安全设计
+
+| 伦理维度 | 核心机制 |
+| :--- | :--- |
+| **隐私与最小留存** | 本地推理不出端；不默认读取全群历史消息；审计日志不存储敏感原文。 |
+| **可解释性** | 每条修改建议均标出原文风险片段与具体依据，并附“保留 / 省略”摘要。 |
+| **安全与可靠性** | 后端隔离发送凭据；未确认/改稿/非法目标自动拦截；模型或接口故障时 fail-closed 停止并提示。 |
+| **人类负责制** | Agent 只提供建议，最终分享决策与发送动作由用户显式确认完成。 |
+| **公平性与评测** | 离线评测覆盖 **TAB**、**PII Bench ZH**、**PrivacyLens**，并结合角色/表达配对测试检验误判差异。 |
+
+---
+
+### 5. 目录结构与快速开始
+
+```text
+share-with-care/
+├── app/       # V1 本地检查与确认网页（Gradio）
+├── core/      # 数据契约、规则检查、本地模型引擎、强确认状态机
+├── feishu/    # V1 飞书群 Webhook 签名发送 / V2 应用机器人扩展
+├── config/    # 群别名白名单与规则配置
+└── eval/      # 转发安全测试与离线基准评测
+```
+
+```bash
+# 1. 创建并激活环境
+conda create -n share-with-care python=3.11 -y
+conda activate share-with-care
+
+# 2. 安装依赖
+pip install -r requirements.txt
+
+# 3. 配置本地环境变量（仅存本机，绝不提交到 Git）
+cp .env.example .env
+```
+
+---
+
+<a id="english"></a>
+## English
+
+### 1. Purpose
+
+In campus courses, student clubs, and research teams using Feishu, forwarding messages across groups often creates unintended privacy leaks (names, student IDs, phone numbers, dorm addresses, health conditions, etc.). Manual redaction is error-prone, rigid regex masking often strips essential context, and sending raw messages to cloud LLMs risks exposing third-party data again.
+
+**Share with Care** is a pre-sharing contextual privacy check agent that balances **privacy protection** and **communication utility**. Guided by the sharing **purpose, target audience, and authorization status**, it inspects text locally, explains each risk, suggests a revised draft, and delivers the final message to Feishu only after explicit human confirmation.
+
+#### Example
+
+> **Original**: `Xiaolin cannot attend this week due to depression treatment. Xiaozhou will take over the task; phone: 138****1234.`  
+> **Context**: Cross-team group · Task handover · Phone sharing not confirmed.  
+> **Suggested Revision**: `Xiaolin cannot attend this week. Xiaozhou will take over the task.`  
+> **Rationale**: Kept task assignment; omitted medical condition (irrelevant to handover) and phone number (unverified authorization).
+
+---
+
+### 2. Key Capabilities
+
+1. **Contextual Clarification**  
+   Processes only user-submitted text. Automatically asks follow-up questions when sharing purpose, audience, or authorization is missing.
+2. **Local Detection & Explainable Revision**  
+   Combines deterministic rules with a local small LLM (via Ollama) to locate direct identifiers, quasi-identifiers, and sensitive attributes—providing clear rationales and a kept/omitted summary.
+3. **Dual-Pass Review**  
+   Re-checks generated revisions before user review to guard against both residual high-risk PII and excessive deletion of essential facts.
+4. **Human-in-the-Loop Confirmation & Controlled Delivery**  
+   * Maps target groups via backend-only aliases (Webhook URLs and secrets never reach the frontend);
+   * Issues a one-time confirmation token bound to the final text hash and target group alias—**any edit or target change invalidates prior confirmation**;
+   * Fails safely on timeouts/network ambiguity without blind retries.
+
+---
+
+### 3. Architecture & Privacy Boundaries
+
+```mermaid
+flowchart LR
+    A["Input Surface<br/>V1: Local Web UI / V2: Feishu Bot"] --> B["Orchestrator & Confirmation Guard<br/>Clarification · Draft Hash · One-Time Token"]
+    B --> C["Local Privacy Engine (On-Device)<br/>Rule Checker + Local LLM + Review Pass"]
+    C --> B
+    B -- "Explicit User Confirmation" --> D["Controlled Delivery Adapter<br/>Group Allowlist · Signed Webhook"]
+    D --> E["Target Feishu Group<br/>Staff Group / Simulated Public Group"]
+```
+
+* **V1 (Local Web UI + Feishu Group Webhook)**: Raw text and privacy analysis stay strictly on the user's device; only the user-confirmed revision is sent to the target Feishu group.
+* **V2 Extension (Feishu App Bot)**: Adds direct chat and interactive card confirmation via official SDK long connection with least-privilege scopes (`p2p` receive + bot send). In this mode, raw text transits Feishu's platform (though never third-party LLM APIs), and this boundary is transparently disclosed.
+
+---
+
+### 4. Ethical & Safety Guardrails
+
+| Dimension | Design Mechanism |
+| :--- | :--- |
+| **Privacy & Minimization** | On-device inference; no bulk chat history scraping; audit logs never store raw sensitive text. |
+| **Explainability** | Highlights risky spans with explicit reasons plus a concise kept/omitted summary. |
+| **Safety & Reliability** | Backend credential isolation; strict send gating; fail-closed behavior on model/API errors. |
+| **Accountability** | The agent advises; the user explicitly verifies and authorizes every outbound message. |
+| **Fairness & Evaluation** | Offline evaluation with **TAB**, **PII Bench ZH**, **PrivacyLens**, plus paired fairness tests across roles/phrasings. |
+
+---
+
+### 5. Structure & Quick Start
+
+```text
+share-with-care/
+├── app/       # V1 local inspection & confirmation web UI (Gradio)
+├── core/      # Data schemas, rule checker, local LLM engine, confirmation guard
+├── feishu/    # V1 signed Feishu Webhook sender / V2 app bot extension
+├── config/    # Group alias allowlist & rule definitions
+└── eval/      # Forwarding safety tests & offline benchmarks
+```
+
+```bash
+# 1. Create and activate the conda environment
+conda create -n share-with-care python=3.11 -y
+conda activate share-with-care
+
+# 2. Install dependencies
+pip install -r requirements.txt
+
+# 3. Configure local environment variables (never commit .env)
+cp .env.example .env
+```
