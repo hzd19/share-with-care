@@ -49,8 +49,16 @@ _AUTHORIZATIONS = {
     AuthorizationStatus.NOT_APPLICABLE: "不涉及他人隐私",
 }
 _GROUPS = {"staff": "工作人员测试群 (staff)", "public": "模拟公开大群 (public)"}
-_PLACEHOLDER = '<p class="swc-placeholder">开始隐私检查后，结果将在这里显示。</p>'
-_LOADING = '<p class="swc-placeholder">正在检查…</p>'
+_PLACEHOLDER = '<p class="swc-placeholder">提交左侧原文后，在此展示风险依据与修改建议</p>'
+_LOADING = """
+<div class="swc-skeleton" aria-busy="true">
+    <div class="swc-skeleton-bar" aria-hidden="true"></div>
+    <div class="swc-skeleton-lines" aria-hidden="true"><span></span><span></span><span></span></div>
+    <p>正在本机模型分析风险并生成建议稿…</p>
+</div>
+"""
+_DEFAULT_RECEIPT = '<p class="swc-receipt">确认后可发送至所选测试群</p>'
+_LOCKED_RECEIPT = '<p class="swc-receipt swc-ok" role="status">最终稿已锁定，可以发送</p>'
 _CONFIRMATION_CHANGED = "内容或目标群已变更，请重新确认"
 _RECEIPTS = {
     SendStatus.SENT: "已发送至飞书，请在目标群核对。",
@@ -65,23 +73,29 @@ _WEBHOOK_URL = re.compile(r"""https?://[^\s<>"']*(?:webhook|/bot/v2/hook/)[^\s<>
 class _Input:
     raw_text: str = ""
     purpose: str = ""
-    audience_scope: AudienceScope = AudienceScope.STAFF_INTERNAL
-    authorization: AuthorizationStatus = AuthorizationStatus.UNKNOWN
+    audience_scope: str = AudienceScope.STAFF_INTERNAL.value
+    authorization: str = AuthorizationStatus.UNKNOWN.value
     target_group_alias: str | None = None
 
 
 _EXAMPLES = {
     "活动集合登记": _Input(
-        "志愿活动周六09:00在图书馆东门集合。虚构同学小禾负责签到，"
-        "模拟学号 2099000001，仅用于演示。",
+        "各位志愿者同学好，本周六09:00在图书馆东门广场集合，09:20准时入场布置，"
+        "请大家提前吃好早饭并佩戴工作证。签到表和物资由小禾统一带过去，他昨晚刚搬到"
+        "紫荆7号楼412室，早上会顺路去南区快递点取宣传单，如果临时找不到人可以直接打他"
+        "手机 13800001234。另外，报销表里还需要核对一下他本人的学号 2023010098 和"
+        "建行尾号 6618 的补贴账户，麻烦财务组同学顺手核一下，辛苦大家！",
         "通知工作人员集合时间、地点和签到安排",
         AudienceScope.STAFF_INTERNAL,
         AuthorizationStatus.UNKNOWN,
         "staff",
     ),
     "跨组任务交接": _Input(
-        "周五16:00前请乙组接手海报校对，定稿上传到课程共享文件夹。"
-        "虚构组员小岚因偏头痛请假。",
+        "同步一下本周宣传物料的进度：原定由视觉组林同学负责的海报终稿校对，因为她近期在"
+        "北医六院复诊调药、状态不太稳定，已经向指导老师请了这周的病假，暂时无法继续跟进。"
+        "经组内协调，这部分校对工作改由乙组接手，麻烦大家在周五16:00前完成全部文字和"
+        "二维码核对，定稿直接上传到飞书「课程共享文件夹/终稿区」。如果对原稿图层有疑问，"
+        "可以先在群里讨论，不用私下联系她（微信号 lin_private99），感谢各位跨组配合！",
         "通知跨组成员接手校对任务及提交时间",
         AudienceScope.PUBLIC_GROUP,
         AuthorizationStatus.UNAUTHORIZED,
@@ -97,12 +111,17 @@ class _State:
     draft_id: str | None = None
     final_text: str = ""
     result_html: str = _PLACEHOLDER
+    check_status: tuple[str, str] = ("待检查", "neutral")
     delivery_html: str = ""
     user_acknowledged: bool = False
     confirm_token: ConfirmToken | None = None
-    checking: bool = False
+    pending_check: _Input | None = None
     sending: bool = False
     delivery_status: SendStatus | None = None
+
+    @property
+    def checking(self) -> bool:
+        return self.pending_check is not None
 
     @property
     def can_confirm(self) -> bool:
@@ -149,20 +168,19 @@ class WebUIController:
     def _escape(self, value: str) -> str:
         return escape(self._safe_text(value))
 
-    def _result(self, response: CheckResponse, passed: bool) -> str:
+    def _result(self, response: CheckResponse, passed: bool) -> tuple[tuple[str, str], str]:
         def items(values: Iterable[str]) -> str:
             return "".join(f"<li>{self._escape(value)}</li>" for value in values)
 
         status = response.status
         if status is CheckStatus.NEEDS_CLARIFICATION:
-            title, tone = "需补充情境", "warn"
+            title, tone = "需补充信息", "warn"
             details = f"<ul>{items(response.clarification_questions)}</ul>"
         elif status is CheckStatus.BLOCKED_ERROR:
-            title, tone = "检查未完成", "error"
+            title, tone = "检查异常", "error"
             details = "<p>请重新开始隐私检查。</p>"
         else:
-            title = "检查通过" if status is CheckStatus.PASS_READY else "建议采用修改稿"
-            tone = "ok"
+            title, tone = ("可直接分享", "ok") if status is CheckStatus.PASS_READY else ("建议修改", "warn")
             if not passed:
                 title, tone = "复查未通过", "error"
             details = ""
@@ -173,13 +191,16 @@ class WebUIController:
             review = response.review
             risks = response.risks + (review.residual_risks if review and not passed else [])
             if risks:
-                details += "<ul>" + items(f"{risk.span_text} · {risk.reason}" for risk in risks) + "</ul>"
+                details += "<ul>" + "".join(
+                    f'<li><span class="swc-risk-span">{self._escape(risk.span_text)}</span> '
+                    f'{self._escape(risk.reason)}</li>'
+                    for risk in risks
+                ) + "</ul>"
             if review and review.info_loss_warnings:
                 details += f'<ul class="swc-review">{items(review.info_loss_warnings)}</ul>'
-        return (
-            f'<div class="swc-result swc-{tone}">'
-            f'<strong class="swc-badge">{escape(title)}</strong>{details}</div>'
-        )
+            if not details:
+                details = "<p>请核对下方最终发送稿。</p>" if passed else "<p>请修改原文后重新检查。</p>"
+        return (title, tone), f'<div class="swc-result">{details}</div>'
 
     def new_state(self) -> _State:
         return _State()
@@ -231,9 +252,10 @@ class WebUIController:
         state.draft_id = None
         state.final_text = ""
         state.result_html = _PLACEHOLDER
+        state.check_status = ("待检查", "neutral")
         state.delivery_html = ""
         state.delivery_status = None
-        state.checking = False
+        state.pending_check = None
         state.sending = False
 
     def clear(self, state: _State) -> _Input:
@@ -248,7 +270,7 @@ class WebUIController:
             return _Input(example.raw_text, example.purpose, example.audience_scope, example.authorization)
         return example
 
-    def check_updates(
+    def start_check(
         self,
         state: _State,
         raw_text: str,
@@ -256,34 +278,49 @@ class WebUIController:
         audience_scope: str,
         authorization: str,
         target_group_alias: str | None,
-    ) -> Iterator[None]:
+    ) -> int:
         with self._lock:
             self._reset(state)
-            revision = state.revision
-            state.checking = True
+            state.pending_check = _Input(
+                raw_text, purpose, audience_scope, authorization,
+                target_group_alias if target_group_alias in self.group_aliases else None,
+            )
+            state.check_status = ("检查中…", "loading")
             state.result_html = _LOADING
+            state.delivery_html = '<p class="swc-receipt" role="status">正在本机分析隐私风险，请稍候…</p>'
+            return state.revision
+
+    def finish_check(self, state: _State, expected_revision: int | None) -> bool:
+        with self._lock:
+            snapshot = state.pending_check
+            if state.revision != expected_revision or snapshot is None:
+                return False
+
         try:
-            yield
+            if snapshot.raw_text.strip():
+                response = self.engine.check(
+                    CheckRequest(
+                        raw_text=snapshot.raw_text,
+                        context=ShareContext(
+                            purpose=snapshot.purpose,
+                            audience_scope=snapshot.audience_scope,
+                            authorization=snapshot.authorization,
+                            target_group_alias=snapshot.target_group_alias,
+                        ),
+                    )
+                )
+            else:
+                response = CheckResponse(
+                    status=CheckStatus.NEEDS_CLARIFICATION,
+                    clarification_questions=["请输入待分享原文。"],
+                )
+        except Exception:
+            response = CheckResponse(status=CheckStatus.BLOCKED_ERROR)
+
+        with self._lock:
+            if state.revision != expected_revision or not state.checking:
+                return False
             try:
-                if raw_text.strip():
-                    response = self.engine.check(
-                        CheckRequest(
-                            raw_text=raw_text,
-                            context=ShareContext(
-                                purpose=purpose,
-                                audience_scope=audience_scope,
-                                authorization=authorization,
-                                target_group_alias=(
-                                    target_group_alias if target_group_alias in self.group_aliases else None
-                                ),
-                            ),
-                        )
-                    )
-                else:
-                    response = CheckResponse(
-                        status=CheckStatus.NEEDS_CLARIFICATION,
-                        clarification_questions=["请输入待分享原文。"],
-                    )
                 final_text = self._safe_text(response.revised_text or "")
                 passed = (
                     response.status in (CheckStatus.PASS_READY, CheckStatus.REVISION_SUGGESTED)
@@ -291,26 +328,20 @@ class WebUIController:
                     and response.review.passed
                     and bool(final_text.strip())
                 )
-                result_html = self._result(response, passed)
-                with self._lock:
-                    if revision == state.revision:
-                        if passed:
-                            self.confirmation_manager.register_draft(response)
-                            state.draft_id = response.draft_id
-                            state.final_text = final_text
-                        state.result_html = result_html
+                status, result_html = self._result(response, passed)
+                if passed:
+                    self.confirmation_manager.register_draft(response)
+                    state.draft_id = response.draft_id
+                    state.final_text = final_text
             except Exception:
-                with self._lock:
-                    if revision == state.revision:
-                        response = CheckResponse(status=CheckStatus.BLOCKED_ERROR)
-                        state.result_html = self._result(response, False)
-        finally:
-            with self._lock:
-                if revision == state.revision:
-                    state.checking = False
-                    if state.result_html == _LOADING:
-                        state.result_html = _PLACEHOLDER
-        yield
+                status, result_html = self._result(CheckResponse(status=CheckStatus.BLOCKED_ERROR), False)
+            state.check_status = status
+            state.result_html = result_html
+            state.pending_check = None
+            state.delivery_html = (
+                '<p class="swc-receipt">请核对最终稿与目标群，确认后发送</p>' if state.can_confirm else ""
+            )
+            return True
 
     def check(
         self,
@@ -321,10 +352,10 @@ class WebUIController:
         authorization: str,
         target_group_alias: str | None,
     ) -> None:
-        for _ in self.check_updates(
+        revision = self.start_check(
             state, raw_text, purpose, audience_scope, authorization, target_group_alias
-        ):
-            pass
+        )
+        self.finish_check(state, revision)
 
     def _receipt(self, state: _State, status: SendStatus, message: str | None = None) -> None:
         tone = "ok" if status is SendStatus.SENT else "warn"
@@ -430,96 +461,209 @@ _CSS = """
 .gradio-container {
     --swc-bg: #f5f6f2;
     --swc-surface: #ffffff;
+    --swc-control: #f8f9f7;
+    --swc-control-border: #d5ddd7;
     --swc-ink: #172b36;
-    --swc-muted: #586a73;
+    --swc-muted: #52646c;
     --swc-teal: #12685b;
-    --swc-teal-hover: #0e5248;
     --swc-border: #dce3dd;
-    --swc-warn-bg: #fdf3e7;
-    --swc-warn-border: #e0b47c;
-    --swc-warn-ink: #7a4b15;
-    --swc-ok-bg: #ebf5ee;
-    --swc-ok-border: #b7d7c0;
-    --swc-ok-ink: #125444;
+    --swc-focus: 0 0 0 3px rgba(18, 104, 91, .12);
     --body-background-fill: var(--swc-bg);
     --body-text-color: var(--swc-ink);
     --block-label-text-color: var(--swc-muted);
-    --input-background-fill: var(--swc-surface);
-    --input-border-color: var(--swc-border);
-    --body-text-color-subdued: var(--swc-muted);
+    --input-background-fill: var(--swc-control);
+    --input-border-color: var(--swc-control-border);
     --background-fill-primary: var(--swc-surface);
-    --background-fill-secondary: #eef2ee;
-    --border-color-primary: var(--swc-border);
-    --layout-gap: 14px;
-    --font: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font: "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
     background: var(--swc-bg) !important;
     color: var(--swc-ink);
     font-family: var(--font);
+    padding: 0 !important;
 }
 .gradio-container footer { display: none !important; }
-#swc-shell { width: 100%; max-width: 1240px; margin: auto; padding: 14px 20px; }
+.gradio-container > .main:has(#swc-shell) { padding: 0; }
+#swc-shell {
+    width: 100%; max-width: 1240px; margin: 0 auto; padding: 14px 20px;
+    box-sizing: border-box; gap: 0;
+}
 #swc-topbar, #swc-workspace .swc-actions { flex-wrap: nowrap; align-items: center; }
-#swc-topbar { justify-content: space-between; height: 44px; margin-bottom: 2px; }
+#swc-topbar { justify-content: space-between; height: 44px; margin-bottom: 14px; }
 #swc-brand { flex: 1 1 auto !important; min-width: 0 !important; }
-.swc-brand { display: flex; gap: 10px; align-items: center; white-space: nowrap; }
-.swc-brand h1 { margin: 0; font-size: 18px; font-weight: 700; color: var(--swc-ink); }
-.swc-brand span {
-    overflow: hidden; text-overflow: ellipsis; font-size: 12px; padding: 3px 9px;
-    color: var(--swc-muted); border: 1px solid var(--swc-border); border-radius: 999px;
+#swc-brand .html-container, #swc-workspace .html-container { width: 100%; padding: 0; }
+.swc-brand { height: 40px; display: flex; gap: 10px; align-items: center; white-space: nowrap; }
+.swc-brand h1 {
+    margin: 0; font-size: 18px; font-weight: 700; color: var(--swc-ink);
+    overflow: hidden; text-overflow: ellipsis;
 }
-#swc-examples { flex: 0 0 auto !important; width: auto !important; height: auto; align-items: center; gap: 8px; flex-wrap: nowrap; }
-#swc-example { flex: 0 0 165px !important; width: 165px !important; min-width: 165px !important; }
-#swc-example, #swc-examples > button { height: 36px; white-space: nowrap; }
+.swc-brand span { overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--swc-muted); }
+#swc-examples {
+    flex: 0 0 auto !important; width: auto !important; align-items: center; gap: 8px; flex-wrap: nowrap;
+}
+#swc-example {
+    flex: 0 0 165px !important; width: 165px !important; min-width: 165px !important;
+    border: 0; background: transparent; box-shadow: none; overflow: visible;
+}
 #swc-examples > button { flex: 0 0 auto !important; width: auto !important; padding: 0 14px; }
-#swc-example .wrap { height: 100%; }
-#swc-workspace { gap: 18px; min-height: 72vh; flex-wrap: nowrap; align-items: stretch; }
-.swc-card {
-    padding: 18px; gap: 12px; min-width: 0 !important; background: var(--swc-surface);
-    border: 1px solid var(--swc-border); border-radius: 14px;
+
+#swc-workspace {
+    gap: 18px; flex-wrap: nowrap; align-items: stretch;
+    --layout-gap: 14px;
+    --form-gap-width: 0px;
 }
-.swc-card h2 { margin: 0 0 2px; font-size: 17px; font-weight: 700; color: var(--swc-ink); }
-.swc-fields { flex-wrap: nowrap; }
-.swc-fields input { min-width: 0; text-overflow: ellipsis; }
-.swc-actions { gap: 8px; }
-.swc-actions button, #swc-examples button {
-    min-height: 36px; background: #eef2ee; color: var(--swc-ink);
-    border: 1px solid var(--swc-border); box-shadow: none;
+#swc-workspace > .swc-card {
+    height: clamp(620px, calc(100dvh - 86px), 880px); box-sizing: border-box; padding: 20px; gap: 14px;
+    display: flex; flex-direction: column; min-width: 0 !important;
+    background: var(--swc-surface); border: 1px solid var(--swc-border); border-radius: 14px;
 }
-.swc-actions button:hover, #swc-examples button:hover { background: #e4ebe5; }
-.swc-actions button.swc-primary {
-    background: var(--swc-teal); color: white; border: 1px solid var(--swc-teal);
+#swc-workspace .form, #swc-workspace .block, #swc-workspace .wrap-inner {
+    border: 0 !important; background: transparent !important;
+    box-shadow: none !important; padding: 0 !important;
 }
-.swc-actions button.swc-primary:hover { background: var(--swc-teal-hover); }
-.swc-actions button:disabled, .swc-actions button:disabled:hover {
-    background: #eef2ee; color: var(--swc-muted); opacity: .63; border-color: var(--swc-border);
+#swc-workspace .form { overflow: visible; gap: 0; }
+#swc-workspace .form:has(#swc-raw),
+#swc-workspace #swc-raw,
+#swc-workspace #swc-raw > label,
+#swc-workspace #swc-raw .input-container {
+    flex: 1 1 0 !important; display: flex !important; flex-direction: column !important;
+    min-height: 0 !important; height: auto !important;
 }
-.swc-card textarea { resize: vertical; }
-#swc-result {
-    height: auto; min-height: 132px; max-height: 240px; overflow-y: auto;
-    overflow-wrap: anywhere;
+#swc-workspace .swc-field-label {
+    display: block; margin: 0 0 -8px; padding: 0; height: 18px; flex: 0 0 18px;
+    font-size: 12.5px; font-weight: 600; line-height: 18px; color: var(--swc-muted);
 }
-.swc-placeholder, .swc-result, .swc-receipt {
-    margin: 0; padding: 10px 12px; border: 1px solid var(--swc-border); border-radius: 8px;
+#swc-workspace :is(#swc-raw, #swc-final, .swc-fields .block) { overflow: visible; }
+#swc-workspace .swc-header-slot { height: 28px; flex: 0 0 28px; }
+.swc-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    height: 28px;
 }
-.swc-placeholder { color: var(--swc-muted); background: var(--swc-bg); }
-.swc-ok { background: var(--swc-ok-bg); color: var(--swc-ok-ink); border-color: var(--swc-ok-border); }
-.swc-warn { background: var(--swc-warn-bg); color: var(--swc-warn-ink); border-color: var(--swc-warn-border); }
-.swc-error { background: #fff0ee; color: #84382e; border-color: #eac2bc; }
-.swc-badge { display: inline-block; border-radius: 999px; background: #ffffffb3; padding: 2px 8px; }
+.swc-header h2 {
+    margin: 0; font-size: 16px; font-weight: 700; color: var(--swc-ink); white-space: nowrap;
+}
+.swc-pill {
+    display: inline-flex; gap: 6px; align-items: center; white-space: nowrap;
+    border-radius: 999px; padding: 2px 9px; font-size: 12.5px; font-weight: 600;
+    color: var(--swc-muted); background: #eef2ee;
+}
+.swc-pill.swc-ok { background: #ebf5ee; color: #125444; }
+.swc-pill.swc-warn { background: #fdf3e7; color: #7a4b15; }
+.swc-pill.swc-error { background: #fff0ee; color: #84382e; }
+.swc-pill.swc-loading::before {
+    content: ""; width: 6px; height: 6px; border-radius: 50%; background: #64887e;
+    animation: swc-pulse 1.6s ease-in-out infinite;
+}
+
+#swc-workspace .swc-fields { flex-wrap: nowrap; gap: 12px; }
+#swc-workspace .swc-fields .form { gap: 12px; }
+#swc-workspace [data-testid="block-info"] {
+    display: block; margin: 0 0 6px; padding: 0;
+    font-size: 12.5px; font-weight: 600; line-height: 18px; color: var(--swc-muted);
+}
+#swc-workspace :is(textarea, .swc-purpose input, .swc-fields .wrap:has(> .wrap-inner)),
+#swc-example .wrap:has(> .wrap-inner) {
+    box-sizing: border-box; border: 1px solid var(--swc-control-border);
+    background: var(--swc-control); border-radius: 10px; box-shadow: none;
+    color: var(--swc-ink);
+}
+#swc-workspace :is(textarea:focus, .swc-purpose input:focus, .swc-fields .wrap:has(> .wrap-inner):focus-within),
+#swc-example .wrap:has(> .wrap-inner):focus-within {
+    background: var(--swc-surface); border-color: var(--swc-teal); box-shadow: var(--swc-focus); outline: 0;
+}
+#swc-workspace textarea { resize: none; overflow-y: auto; }
+#swc-raw textarea { flex: 1 1 0 !important; height: 100% !important; min-height: 200px !important; max-height: none !important; }
+#swc-final textarea { height: 108px !important; }
+#swc-workspace :is(.swc-purpose input, .swc-fields .wrap:has(> .wrap-inner)),
+#swc-example .wrap:has(> .wrap-inner),
+#swc-workspace .swc-actions button, #swc-examples > button {
+    height: 40px; min-height: 40px; max-height: 40px; box-sizing: border-box;
+}
+#swc-workspace .swc-fields .wrap:has(> .wrap-inner) { padding-inline: 10px 32px; }
+#swc-workspace .swc-fields .wrap-inner { position: static; }
+#swc-workspace .swc-fields .secondary-wrap { min-width: 0; }
+#swc-workspace .swc-fields .icon-wrap { right: 10px; width: 16px; }
+#swc-workspace .swc-fields input[role="combobox"] { margin-inline: 0; }
+#swc-workspace .swc-fields input, #swc-example input {
+    min-width: 0; text-overflow: ellipsis;
+}
+#swc-workspace .swc-actions { height: 40px; flex: 0 0 40px; gap: 8px; margin-top: auto; }
+#swc-workspace .swc-actions button, #swc-examples button {
+    background: #eef2ee; color: var(--swc-ink); border: 1px solid var(--swc-control-border);
+    border-radius: 10px; box-shadow: none; white-space: nowrap;
+    transition: none;
+}
+#swc-workspace .swc-actions button:hover, #swc-examples button:hover { background: #e4ebe5; }
+#swc-workspace .swc-actions button.swc-primary:enabled {
+    background: var(--swc-teal); color: white; border-color: var(--swc-teal);
+}
+#swc-workspace .swc-actions button.swc-primary:enabled:hover { background: #0e5248; }
+#swc-workspace .swc-actions button:disabled {
+    background: #eef2ee; color: var(--swc-muted); border-color: var(--swc-control-border); opacity: .63;
+}
+#swc-workspace .swc-actions button:focus-visible, #swc-examples button:focus-visible {
+    outline: none; box-shadow: var(--swc-focus);
+}
+
+#swc-workspace #swc-result {
+    flex: 1 1 0; min-height: 224px; box-sizing: border-box;
+    overflow: hidden auto !important; overflow-wrap: anywhere;
+    background: var(--swc-control) !important;
+    border: 1px solid var(--swc-control-border) !important; border-radius: 10px;
+}
+#swc-workspace #swc-result .html-container { height: 100%; }
+#swc-workspace #swc-result:has(.swc-placeholder) { border-style: dashed !important; }
+.swc-placeholder {
+    height: 100%; min-height: 222px; display: grid; place-items: center; margin: 0; padding: 14px;
+    box-sizing: border-box; color: var(--swc-muted); text-align: center;
+}
+.swc-result, .swc-skeleton { padding: 12px 14px; font-size: 13px; }
 .swc-result p, .swc-result ul { margin: 6px 0 0; }
-.swc-result ul { padding-left: 20px; }
-.swc-review { color: var(--swc-warn-ink); }
-.swc-tags { display: flex; gap: 5px; flex-wrap: wrap; align-items: baseline; margin-top: 6px; }
-.swc-tags span { background: var(--swc-surface); border-radius: 6px; padding: 1px 6px; }
-.swc-receipt { padding-block: 6px; }
-@media (max-width: 680px) {
-    #swc-shell { padding: 10px; }
+.swc-result ul { padding-left: 19px; }
+.swc-result li + li { margin-top: 5px; }
+.swc-review, .swc-receipt.swc-warn { color: #7a4b15; }
+.swc-receipt.swc-ok { color: #125444; }
+.swc-tags { display: flex; gap: 5px; flex-wrap: wrap; align-items: baseline; margin-bottom: 6px; }
+.swc-tags span, .swc-risk-span { background: #e9eeea; border-radius: 6px; padding: 1px 6px; }
+.swc-skeleton-bar, .swc-skeleton-lines span {
+    display: block; border-radius: 999px;
+    background: linear-gradient(100deg, #e8ede8 25%, #f2f5f1 50%, #e8ede8 75%);
+    background-size: 220% 100%;
+    animation: swc-shimmer 2.1s linear infinite;
+}
+.swc-skeleton-bar { height: 4px; margin-bottom: 21px; }
+.swc-skeleton-lines { display: grid; gap: 10px; }
+.swc-skeleton-lines span { height: 10px; width: 82%; }
+.swc-skeleton-lines span:nth-child(2) { width: 69%; }
+.swc-skeleton-lines span:nth-child(3) { width: 76%; }
+.swc-skeleton p { color: var(--swc-muted); margin: 18px 0 0; }
+@keyframes swc-shimmer { to { background-position: -220% 0; } }
+@keyframes swc-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) {
+    .swc-pill.swc-loading::before, .swc-skeleton-bar, .swc-skeleton-lines span { animation: none; }
+}
+#swc-workspace .swc-ack-row {
+    height: 24px; flex: 0 0 24px;
+}
+#swc-workspace .swc-ack-row label { min-height: 24px; align-items: center; }
+#swc-workspace .swc-footer {
+    height: 44px; flex: 0 0 44px; display: flex; align-items: center;
+    font-size: 12.5px; line-height: 17px; color: var(--swc-muted);
+}
+.swc-footer p { margin: 0; color: var(--swc-muted); overflow-wrap: anywhere; }
+@media (max-width: 1023px) {
     #swc-workspace { flex-direction: column; }
+    #swc-workspace > .swc-card { height: auto; }
+}
+@media (max-width: 680px) {
+    #swc-shell { padding-inline: 10px; }
     #swc-topbar { gap: 6px; }
     .swc-brand span { display: none; }
-    .swc-card { padding: 12px; }
+    #swc-workspace > .swc-card { padding: 12px; }
+}
+@media (max-width: 360px) {
+    #swc-examples > button { padding-inline: 8px; }
 }
 """
+
 
 
 class _Workspace(gr.Blocks):
@@ -535,8 +679,17 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
     defaults = controller.clear(controller.new_state())
     options = {"api_visibility": "private", "show_progress": "hidden"}
 
+    def status_header(current: _State) -> str:
+        title, tone = current.check_status
+        return (
+            '<div class="swc-header"><h2>检查结果与确认发送</h2>'
+            f'<span class="swc-pill swc-{tone}" role="status">{escape(title)}</span></div>'
+        )
+
     with _Workspace(title="分享有界", analytics_enabled=False) as demo:
         state = gr.State(value=controller.new_state(), delete_callback=controller.clear)
+        # Capture just the revision in the chained request. The original text stays in session state.
+        revision = gr.Number(precision=0, visible=False)
         with gr.Column(elem_id="swc-shell"):
             with gr.Row(elem_id="swc-topbar"):
                 gr.HTML(
@@ -547,24 +700,26 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                     example = gr.Dropdown(
                         list(_EXAMPLES), value=next(iter(_EXAMPLES)), label="示例",
                         show_label=False, filterable=False, container=False,
-                        min_width=155, elem_id="swc-example",
+                        min_width=165, elem_id="swc-example",
                     )
                     load = gr.Button("载入示例", variant="secondary", min_width=76, scale=0)
             with gr.Row(equal_height=False, elem_id="swc-workspace"):
-                with gr.Column(scale=48, elem_classes="swc-card"):
-                    gr.HTML("<h2>输入与情境</h2>")
-                    raw = gr.Textbox(label="待分享原文", lines=5, max_lines=5)
+                with gr.Column(scale=1, elem_classes="swc-card"):
+                    gr.HTML('<div class="swc-header"><h2>输入与情境</h2></div>', elem_classes="swc-header-slot")
+                    raw = gr.Textbox(label="待分享原文", lines=5, max_lines=5, elem_id="swc-raw")
                     with gr.Row(elem_classes="swc-fields"):
-                        purpose = gr.Textbox(label="分享目的", lines=1, min_width=0)
+                        purpose = gr.Textbox(
+                            label="分享目的", lines=1, max_lines=1, min_width=0, elem_classes="swc-purpose",
+                        )
                         audience = gr.Dropdown(
                             [(label, key.value) for key, label in _AUDIENCES.items()],
-                            value=defaults.audience_scope.value, label="受众范围",
+                            value=defaults.audience_scope, label="受众范围",
                             filterable=False, min_width=0,
                         )
                     with gr.Row(elem_classes="swc-fields"):
                         authorization = gr.Dropdown(
                             [(label, key.value) for key, label in _AUTHORIZATIONS.items()],
-                            value=defaults.authorization.value, label="授权状态",
+                            value=defaults.authorization, label="授权状态",
                             filterable=False, min_width=0,
                         )
                         target = gr.Dropdown(
@@ -573,43 +728,61 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                             filterable=False, min_width=0,
                         )
                     with gr.Row(elem_classes="swc-actions"):
-                        check = gr.Button("开始隐私检查", variant="primary", scale=3, elem_classes="swc-primary")
                         clear = gr.Button("清空", variant="secondary", scale=1, min_width=62)
-                with gr.Column(scale=52, elem_classes="swc-card"):
-                    gr.HTML("<h2>检查结果与确认发送</h2>")
+                        check = gr.Button("开始隐私检查", variant="primary", scale=3, elem_classes="swc-primary")
+                    gr.HTML(
+                        "<p>本机 Ollama 推理 · 仅用户确认后的最终稿会发送至飞书</p>",
+                        elem_classes="swc-footer",
+                    )
+                with gr.Column(scale=1, elem_classes="swc-card"):
+                    header = gr.HTML(status_header(controller.new_state()), elem_classes="swc-header-slot")
+                    gr.HTML("<span>风险分析与修改依据</span>", elem_classes="swc-field-label")
                     result = gr.HTML(_PLACEHOLDER, elem_id="swc-result")
-                    final = gr.Textbox(label="最终发送稿（可微调）", lines=4, max_lines=4, interactive=False)
-                    acknowledged = gr.Checkbox(label="我已核对最终稿内容与目标群", interactive=False)
+                    final = gr.Textbox(
+                        label="最终发送稿（可微调）", lines=4, max_lines=4, interactive=False, elem_id="swc-final",
+                    )
+                    with gr.Row(elem_classes="swc-ack-row"):
+                        acknowledged = gr.Checkbox(label="我已核对最终稿内容与目标群", interactive=False)
                     with gr.Row(elem_classes="swc-actions"):
                         confirm = gr.Button("确认并锁定", variant="secondary", interactive=False, min_width=0)
                         send = gr.Button(
                             "发送至飞书测试群", variant="primary", interactive=False,
                             elem_classes="swc-primary", min_width=0,
                         )
-                    delivery = gr.HTML("")
+                    delivery = gr.HTML(_DEFAULT_RECEIPT, elem_id="swc-receipt", elem_classes="swc-footer")
 
         def right(current: _State, *, update_text: bool = True) -> tuple:
             editable = current.draft_id is not None and not current.sending
+            can_send = current.can_send
             return (
+                status_header(current),
                 current.result_html,
                 gr.update(value=current.final_text, interactive=editable)
                 if update_text else gr.update(interactive=editable),
                 gr.update(value=current.user_acknowledged, interactive=current.can_confirm),
                 gr.update(interactive=current.can_confirm),
-                gr.update(interactive=current.can_send),
-                current.delivery_html,
-                current,
+                gr.update(interactive=can_send),
+                current.delivery_html or (_LOCKED_RECEIPT if can_send else _DEFAULT_RECEIPT),
+                gr.update(
+                    interactive=not current.checking,
+                    value="检查中…" if current.checking else "开始隐私检查",
+                ),
             )
 
         def form(values: _Input, current: _State) -> tuple:
             return (
-                values.raw_text, values.purpose, values.audience_scope.value,
-                values.authorization.value, values.target_group_alias, *right(current),
+                values.raw_text, values.purpose, values.audience_scope,
+                values.authorization, values.target_group_alias, *right(current),
             )
 
-        def run_check(current: _State, *values) -> Iterator[tuple]:
-            for _ in controller.check_updates(current, *values):
-                yield (*right(current), gr.update(interactive=not current.checking))
+        def start_check(current: _State, *values) -> tuple:
+            expected_revision = controller.start_check(current, *values)
+            return (*right(current), expected_revision)
+
+        def finish_check(current: _State, expected_revision: int | None) -> tuple:
+            if not controller.finish_check(current, expected_revision):
+                return (gr.skip(),) * len(right_outputs)
+            return right(current)
 
         def confirm_text(current: _State, text: str, alias: str | None, checked: bool) -> tuple:
             controller.confirm(current, text, alias, checked)
@@ -645,13 +818,14 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
             return (gr.skip(),) * len(right_outputs)
 
         form_inputs = [raw, purpose, audience, authorization, target]
-        right_outputs = [result, final, acknowledged, confirm, send, delivery, state]
+        right_outputs = [header, result, final, acknowledged, confirm, send, delivery, check]
         load.click(lambda current, name: form(controller.load_example(current, name), current),
                    [state, example], form_inputs + right_outputs, queue=False, **options)
         clear.click(lambda current: form(controller.clear(current), current),
                     state, form_inputs + right_outputs, queue=False, **options)
-        check.click(run_check, [state, *form_inputs], [*right_outputs, check],
-                    api_visibility="private", show_progress="minimal", show_progress_on=check)
+        check.click(
+            start_check, [state, *form_inputs], [*right_outputs, revision], queue=False, **options,
+        ).success(finish_check, [state, revision], right_outputs, **options)
         for component in (raw, purpose, audience, authorization):
             component.input(reset, state, right_outputs, queue=False, **options)
         edit_inputs = [state, final, target]
@@ -659,7 +833,7 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
         # Gradio also emits change for value updates. The controller compares the
         # incoming values with the confirmed snapshot before revoking a token.
         final.change(apply_edit, edit_inputs, right_outputs, queue=False, **options)
-        target.change(user_edit, edit_inputs, right_outputs, queue=False, **options)
+        target.input(user_edit, edit_inputs, right_outputs, queue=False, trigger_mode="always_last", **options)
         acknowledged.input(withdraw, [state, acknowledged], right_outputs, queue=False, **options)
         confirm.click(confirm_text, [state, final, target, acknowledged], right_outputs, queue=False, **options)
         send.click(send_text, [state, final, target], right_outputs, **options)
