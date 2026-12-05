@@ -1,5 +1,6 @@
 """Share with Care 核心模块导出。"""
 
+from core.audit_logger import AuditLogger, summarize_audit_log
 from core.llm_client import (
     LLMClientError,
     OllamaConfig,
@@ -36,6 +37,7 @@ __all__ = [
     "ActionDecision",
     "AudienceScope",
     "AuditLogEntry",
+    "AuditLogger",
     "AuthorizationStatus",
     "ChannelType",
     "CheckRequest",
@@ -59,4 +61,5 @@ __all__ = [
     "load_ollama_config_from_env",
     "scan_residual_risks",
     "scan_text",
+    "summarize_audit_log",
 ]

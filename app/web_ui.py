@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sys
 from threading import Lock
+from time import perf_counter
 
 import gradio as gr
 
@@ -17,11 +18,13 @@ import gradio as gr
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from core.audit_logger import AuditLogger
 from core.confirmation import ConfirmationError, ConfirmationManager
 from core.llm_client import OllamaPrivacyClient, load_ollama_config_from_env
 from core.privacy_engine import PrivacyEngine
 from core.schemas import (
     AudienceScope,
+    AuditLogEntry,
     AuthorizationStatus,
     CheckRequest,
     CheckResponse,
@@ -67,6 +70,8 @@ _RECEIPTS = {
     SendStatus.FAILED: "发送失败，请核对目标群后重新确认。",
 }
 _WEBHOOK_URL = re.compile(r"""https?://[^\s<>"']*(?:webhook|/bot/v2/hook/)[^\s<>"']*""", re.I)
+# FeishuWebhookSender forwards these fixed ConfirmationManager rejections.
+_DUPLICATE_REJECTIONS = ("No active confirmation token.", "The confirmation token was revoked.")
 
 
 @dataclass(frozen=True)
@@ -118,6 +123,8 @@ class _State:
     pending_check: _Input | None = None
     sending: bool = False
     delivery_status: SendStatus | None = None
+    audit_check: AuditLogEntry | None = None
+    token_used_or_revoked: bool = False
 
     @property
     def checking(self) -> bool:
@@ -151,13 +158,38 @@ class WebUIController:
         group_aliases: Iterable[str] = ("staff", "public"),
         *,
         private_values: Iterable[str] = (),
+        audit_logger: AuditLogger | None = None,
     ) -> None:
         self.engine = engine
         self.confirmation_manager = confirmation_manager
         self.sender = sender
+        self.audit_logger = audit_logger
         self.group_aliases = tuple(alias for alias in group_aliases if alias in _GROUPS)
         self._private_values = tuple(sorted(filter(None, private_values), key=len, reverse=True))
         self._lock = Lock()
+
+    def _log_audit(self, entry: AuditLogEntry) -> None:
+        if self.audit_logger is not None:
+            try:
+                self.audit_logger.log(entry)
+            except Exception:
+                # An audit failure must not change the check or delivery result.
+                pass
+
+    def _log_send(
+        self, check: AuditLogEntry | None, status: SendStatus, duplicate: bool, started: float
+    ) -> None:
+        if self.audit_logger is None:
+            return
+        self._log_audit(AuditLogEntry(
+            audience_scope=check.audience_scope if check else AudienceScope.CUSTOM,
+            check_status=check.check_status if check else CheckStatus.NEEDS_CLARIFICATION,
+            risk_count=check.risk_count if check else 0,
+            send_status=status,
+            elapsed_ms=int((perf_counter() - started) * 1000),
+            is_duplicate_blocked=duplicate,
+            metadata={"event": "duplicate_blocked" if duplicate else "send"},
+        ))
 
     def _safe_text(self, value: str) -> str:
         value = _WEBHOOK_URL.sub("［已隐藏］", value)
@@ -208,6 +240,8 @@ class WebUIController:
     def _invalidate(self, state: _State) -> None:
         if state.draft_id is not None:
             self.confirmation_manager.invalidate_draft(state.draft_id)
+        if state.confirm_token is not None and state.confirm_token.expires_at > utc_now():
+            state.token_used_or_revoked = True
         state.confirm_token = None
         state.user_acknowledged = False
 
@@ -255,6 +289,7 @@ class WebUIController:
         state.check_status = ("待检查", "neutral")
         state.delivery_html = ""
         state.delivery_status = None
+        state.audit_check = None
         state.pending_check = None
         state.sending = False
 
@@ -296,6 +331,7 @@ class WebUIController:
             if state.revision != expected_revision or snapshot is None:
                 return False
 
+        started = perf_counter()
         try:
             if snapshot.raw_text.strip():
                 response = self.engine.check(
@@ -317,31 +353,48 @@ class WebUIController:
         except Exception:
             response = CheckResponse(status=CheckStatus.BLOCKED_ERROR)
 
+        audit_entry = None
         with self._lock:
-            if state.revision != expected_revision or not state.checking:
-                return False
-            try:
-                final_text = self._safe_text(response.revised_text or "")
-                passed = (
-                    response.status in (CheckStatus.PASS_READY, CheckStatus.REVISION_SUGGESTED)
-                    and response.review is not None
-                    and response.review.passed
-                    and bool(final_text.strip())
+            applied = state.revision == expected_revision and state.checking
+            if applied:
+                try:
+                    final_text = self._safe_text(response.revised_text or "")
+                    passed = (
+                        response.status in (CheckStatus.PASS_READY, CheckStatus.REVISION_SUGGESTED)
+                        and response.review is not None
+                        and response.review.passed
+                        and bool(final_text.strip())
+                    )
+                    status, result_html = self._result(response, passed)
+                    if passed:
+                        self.confirmation_manager.register_draft(response)
+                        state.draft_id = response.draft_id
+                        state.final_text = final_text
+                except Exception:
+                    response = CheckResponse(status=CheckStatus.BLOCKED_ERROR)
+                    status, result_html = self._result(response, False)
+                state.check_status = status
+                state.result_html = result_html
+                state.pending_check = None
+                state.token_used_or_revoked = False
+                state.delivery_html = (
+                    '<p class="swc-receipt">请核对最终稿与目标群，确认后发送</p>' if state.can_confirm else ""
                 )
-                status, result_html = self._result(response, passed)
-                if passed:
-                    self.confirmation_manager.register_draft(response)
-                    state.draft_id = response.draft_id
-                    state.final_text = final_text
-            except Exception:
-                status, result_html = self._result(CheckResponse(status=CheckStatus.BLOCKED_ERROR), False)
-            state.check_status = status
-            state.result_html = result_html
-            state.pending_check = None
-            state.delivery_html = (
-                '<p class="swc-receipt">请核对最终稿与目标群，确认后发送</p>' if state.can_confirm else ""
-            )
-            return True
+            if self.audit_logger is not None:
+                audit_entry = AuditLogEntry(
+                    audience_scope=(
+                        snapshot.audience_scope if snapshot.audience_scope in _AUDIENCES else AudienceScope.CUSTOM
+                    ),
+                    check_status=response.status,
+                    risk_count=len(response.risks),
+                    elapsed_ms=int((perf_counter() - started) * 1000),
+                    metadata={"event": "check", "review_passed": response.review and response.review.passed},
+                )
+                if applied:
+                    state.audit_check = audit_entry
+        if audit_entry is not None:
+            self._log_audit(audit_entry)
+        return applied
 
     def check(
         self,
@@ -392,6 +445,7 @@ class WebUIController:
                 self._receipt(state, SendStatus.REJECTED, "请核对最终稿和目标群，并勾选确认。")
                 return
             state.final_text = final_text
+            state.token_used_or_revoked = False
             state.user_acknowledged = True
             state.delivery_status = None
             state.delivery_html = ""
@@ -399,23 +453,29 @@ class WebUIController:
     def send_updates(
         self, state: _State, final_text: str, target_group_alias: str | None
     ) -> Iterator[None]:
+        started = perf_counter()
         with self._lock:
+            audit_check = state.audit_check
+            duplicate = state.token_used_or_revoked
             token = state.confirm_token if state.can_send else None
             if token is not None:
                 confirmed_text = state.final_text
                 state.confirm_token = None
                 state.user_acknowledged = False
                 state.sending = True
+                state.token_used_or_revoked = True
                 draft_id = token.draft_id
                 revision = state.revision
             elif state.confirm_token is not None:
                 self._invalidate(state)
                 self._receipt(state, SendStatus.REJECTED)
         if token is None:
+            self._log_send(audit_check, SendStatus.REJECTED, duplicate, started)
             yield
             return
 
         status = SendStatus.REJECTED
+        duplicate = False
         try:
             # Disable Send in the browser before the webhook request begins.
             yield
@@ -425,7 +485,9 @@ class WebUIController:
                 )
                 status = SendStatus.UNKNOWN
                 try:
-                    status = SendStatus(self.sender.send(request, self.confirmation_manager).status)
+                    result = self.sender.send(request, self.confirmation_manager)
+                    status = SendStatus(result.status)
+                    duplicate = status is SendStatus.REJECTED and result.message in _DUPLICATE_REJECTIONS
                 except Exception:
                     # An unexpected transport error may occur after Feishu accepted the message.
                     pass
@@ -435,6 +497,7 @@ class WebUIController:
                 if revision == state.revision:
                     state.sending = False
                     self._receipt(state, status)
+            self._log_send(audit_check, status, duplicate, started)
         yield
 
     def send(self, state: _State, final_text: str, target_group_alias: str | None) -> None:
@@ -454,6 +517,7 @@ def create_default_controller() -> WebUIController:
         FeishuWebhookSender(groups),
         groups,
         private_values=private_values,
+        audit_logger=AuditLogger(),
     )
 
 
