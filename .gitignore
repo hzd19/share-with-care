@@ -1,0 +1,38 @@
+# 敏感配置与凭据（绝不提交）
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.secret
+
+# Python 环境与缓存
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# 本地日志、私有测试数据与模型权重
+logs/
+*.log
+data/private/
+data/raw/
+models/
+*.gguf
+*.bin
+*.safetensors
+
+# IDE 与系统文件
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
