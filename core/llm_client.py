@@ -5,6 +5,7 @@ import os
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 from dotenv import load_dotenv
@@ -22,6 +23,22 @@ from core.schemas import (
 
 class LLMClientError(RuntimeError):
     """The local model could not return a usable privacy check."""
+
+
+def validate_loopback_url(url: str) -> str:
+    """Return the stripped URL if it points to a permitted local Ollama host."""
+    url = url.strip()
+    try:
+        parsed = urlparse(url)
+        if (
+            parsed.scheme in {"http", "https"}
+            and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+            and "\\" not in parsed.netloc
+        ):
+            return parsed.geturl()
+    except ValueError:
+        pass
+    raise LLMClientError("为保障原文不出端，Ollama 仅允许连接本机回环地址（127.0.0.1 / localhost / ::1）")
 
 
 @dataclass(frozen=True)
@@ -80,6 +97,7 @@ class OllamaPrivacyClient:
         self._config = config if config is not None else load_ollama_config_from_env()
 
     def analyze(self, request: CheckRequest, rule_risks: list[RiskItem]) -> dict[str, Any]:
+        base_url = validate_loopback_url(self._config.base_url)
         context = request.context
         payload = {
             "raw_text": request.raw_text,
@@ -91,7 +109,7 @@ class OllamaPrivacyClient:
         }
         try:
             response = requests.post(
-                f"{self._config.base_url.rstrip('/')}/api/chat",
+                f"{base_url.rstrip('/')}/api/chat",
                 json={
                     "model": self._config.model,
                     "messages": [
@@ -105,6 +123,7 @@ class OllamaPrivacyClient:
                 },
                 timeout=60,
                 allow_redirects=False,
+                proxies={"no_proxy": "127.0.0.1,localhost,::1"},
             )
             response.raise_for_status()
             if 300 <= response.status_code < 400:

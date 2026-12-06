@@ -76,23 +76,41 @@ flowchart LR
 
 ```text
 share-with-care/
-├── app/       # V1 本地检查与确认网页（Gradio）
+├── app/       # V2 本地检查与确认网页（Gradio）
 ├── core/      # 数据契约、规则检查、本地模型引擎、强确认状态机
 ├── feishu/    # V1 飞书群 Webhook 签名发送 / V2 应用机器人扩展
 ├── config/    # 群别名白名单与规则配置
 └── eval/      # 转发安全测试与离线基准评测
 ```
 
+#### 3 分钟快速开始
+
+先安装 Conda 和 Ollama。首次安装依赖和下载模型的时间取决于网络。
+
+从仓库的全新检出开始，在根目录创建环境并安装依赖。
+
 ```bash
-# 1. 创建并激活环境
 conda create -n share-with-care python=3.11 -y
 conda activate share-with-care
-
-# 2. 安装依赖
 pip install -r requirements.txt
+```
 
-# 3. 配置本地环境变量（仅存本机，绝不提交到 Git）
+在另一个终端运行 `ollama serve` 并保持运行。服务启动后，回到原终端下载模型并启动界面。
+
+```bash
+ollama pull qwen3.5:4b
 cp .env.example .env
+python app/web_ui.py
+```
+
+打开 [http://127.0.0.1:7860](http://127.0.0.1:7860)，点击「载入示例」，选择「手动复制（微信 / QQ）」，点击「开始隐私检查」。核对最终稿与目标渠道，勾选确认，点击「确认并锁定」再点击「复制确认稿」，即可粘贴到微信或 QQ。**完整流程无需任何飞书配置。** 需要向飞书测试群实际发送时，可在本地 `.env` 中填写对应的 Webhook 和签名密钥。
+
+在仓库根目录的另一个终端运行测试和基准评测，保持 Ollama 运行。
+
+```bash
+conda activate share-with-care
+pytest -q
+python eval/run_benchmark.py --modes rules,qwen3.5:4b
 ```
 
 ---
@@ -162,21 +180,39 @@ flowchart LR
 
 ```text
 share-with-care/
-├── app/       # V1 local inspection & confirmation web UI (Gradio)
+├── app/       # V2 local inspection & confirmation web UI (Gradio)
 ├── core/      # Data schemas, rule checker, local LLM engine, confirmation guard
 ├── feishu/    # V1 signed Feishu Webhook sender / V2 app bot extension
 ├── config/    # Group alias allowlist & rule definitions
 └── eval/      # Forwarding safety tests & offline benchmarks
 ```
 
+#### 3-minute quick start
+
+Install Conda and Ollama first. Initial dependency installation and model download times depend on your connection.
+
+From the root of a fresh checkout, create the environment and install the dependencies.
+
 ```bash
-# 1. Create and activate the conda environment
 conda create -n share-with-care python=3.11 -y
 conda activate share-with-care
-
-# 2. Install dependencies
 pip install -r requirements.txt
+```
 
-# 3. Configure local environment variables (never commit .env)
+Run `ollama serve` in a separate terminal and leave it running. Once Ollama is running, return to the original terminal to download the model and launch the UI.
+
+```bash
+ollama pull qwen3.5:4b
 cp .env.example .env
+python app/web_ui.py
+```
+
+Open [http://127.0.0.1:7860](http://127.0.0.1:7860), click **载入示例** (Load example), select **手动复制（微信 / QQ）** (Manual copy), and click **开始隐私检查** (Start privacy check). Review the final draft and channel, check the acknowledgement box, click **确认并锁定** (Confirm and lock), then click **复制确认稿** (Copy confirmed draft). Paste the draft into WeChat or QQ. **The full workflow requires zero Feishu configuration.** For optional live delivery to a Feishu test group, fill in its Webhook and signing secret in your local `.env`.
+
+With Ollama still running, run the tests and benchmark from another terminal at the repository root.
+
+```bash
+conda activate share-with-care
+pytest -q
+python eval/run_benchmark.py --modes rules,qwen3.5:4b
 ```

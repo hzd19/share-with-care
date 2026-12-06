@@ -3,18 +3,23 @@
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
 import json
+from pathlib import Path
 from unittest.mock import Mock
 
+from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 import gradio as gr
 import pytest
 
-from app import WebUIController, build_demo
+from app import WebUIController, build_demo, create_default_controller
+from core.audit_logger import AuditLogger
 from core.confirmation import ConfirmationError, ConfirmationManager
 from core.privacy_engine import PrivacyEngine
 from core.schemas import (
     AudienceScope,
+    AuditLogEntry,
     AuthorizationStatus,
+    ChannelType,
     CheckResponse,
     CheckStatus,
     ReviewReport,
@@ -30,6 +35,7 @@ FINAL = "周五16:00前完成海报校对。"
 WEBHOOK = "https://bot.example.invalid/webhook/private-key"
 SECRET = "private-signing-secret"
 UNCONFIGURED_WEBHOOK = "https://open.feishu.cn/open-apis/bot/v2/hook/another-key"
+MANUAL_COPY = "manual_copy"
 
 
 @pytest.fixture
@@ -44,15 +50,15 @@ def controller(monkeypatch):
         revised_text=FINAL,
         review=ReviewReport(passed=True),
     )
-    manager = ConfirmationManager(("staff", "public"))
+    manager = ConfirmationManager(("staff", "public", MANUAL_COPY))
     sender = Mock(spec=FeishuWebhookSender)
     return WebUIController(engine, manager, sender, private_values=(WEBHOOK, SECRET))
 
 
-def check(controller, state):
+def check(controller, state, alias="public"):
     controller.check(
         state, FINAL, "通知交接安排", AudienceScope.PUBLIC_GROUP,
-        AuthorizationStatus.UNAUTHORIZED, "public",
+        AuthorizationStatus.UNAUTHORIZED, alias,
     )
 
 
@@ -127,10 +133,12 @@ def check_events(controller):
     dependencies = config["dependencies"]
     start = next(dep for dep in dependencies if (buttons["开始隐私检查"], "click") in dep["targets"])
     finish = next(dep for dep in dependencies if dep["trigger_after"] == start["id"])
-    reset = {
+    actions = {
         name: next(dep for dep in dependencies if (buttons[name], "click") in dep["targets"])
-        for name in ("清空", "载入示例")
+        for name in ("清空", "载入示例", "确认并锁定")
     }
+    receipt_id = next(c["id"] for c in config["components"] if c["props"].get("elem_id") == "swc-receipt")
+    assert actions["确认并锁定"]["outputs"][5:7] == [buttons["发送至飞书测试群"], receipt_id]
     session_hash = "two-step-check"
     state = demo.app.state_holder[session_hash][start["inputs"][0]]
     with TestClient(demo.app) as client:
@@ -142,7 +150,7 @@ def check_events(controller):
             assert response.status_code == 200, response.text
             return response.json()["data"]
 
-        yield state, start, finish, reset, invoke
+        yield state, start, finish, actions, invoke
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -182,6 +190,32 @@ def test_two_step_check_renders_skeleton_then_restores_controls(controller, chec
         FINAL, "通知交接安排", AudienceScope.PUBLIC_GROUP, AuthorizationStatus.UNAUTHORIZED, "public",
     )
     assert WEBHOOK not in result and SECRET not in result
+
+
+@pytest.mark.parametrize(("scope", "final_text", "message"), [
+    (AudienceScope.STAFF_INTERNAL, FINAL, "该草稿未按公开群受众检查，发送至公开群前请重新检查"),
+    (AudienceScope.PUBLIC_GROUP, FINAL + " 联系13812345678", "最终稿仍包含未授权敏感信息，请修改后再确认"),
+    (AudienceScope.PUBLIC_GROUP, FINAL, "<b>确认失败</b>"),
+])
+def test_confirmation_rejection_updates_receipt_and_disables_send(
+    controller, check_events, monkeypatch, scope, final_text, message,
+):
+    state, start, finish, actions, invoke = check_events
+    *_, revision = invoke(
+        start, FINAL, "通知交接安排", scope, AuthorizationStatus.UNAUTHORIZED,
+        "staff" if scope is AudienceScope.STAFF_INTERNAL else "public",
+    )
+    invoke(finish, revision)
+    if message.startswith("<"):
+        monkeypatch.setattr(controller.confirmation_manager, "confirm", Mock(side_effect=ConfirmationError(message)))
+
+    _, _, draft, ack, confirm, send, receipt, _ = invoke(actions["确认并锁定"], final_text, "public", True)
+
+    assert 'class="swc-receipt swc-warn" role="status"' in receipt
+    assert escape(message) in receipt and "<b>" not in receipt
+    assert "value" not in draft and ack["value"] is False and confirm["interactive"] is True
+    assert send["interactive"] is False and state.confirm_token is None
+    controller.sender.send.assert_not_called()
 
 
 @pytest.mark.parametrize("action", ["清空", "载入示例"])
@@ -250,22 +284,24 @@ def test_confirm_and_send_disables_before_delivery(controller, status):
 
 
 @pytest.mark.parametrize(
-    ("event", "text", "alias"),
+    ("event", "text", "old_alias", "alias", "cta"),
     [
-        ("input", FINAL + " 已更新", "public"),
-        ("change", FINAL + " ", "public"),
-        ("target", FINAL, "staff"),
+        ("input", FINAL + " 已更新", "public", "public", "发送至飞书测试群"),
+        ("change", FINAL + " ", "public", "public", "发送至飞书测试群"),
+        ("target", FINAL, "public", "staff", "发送至飞书测试群"),
+        ("target", FINAL, "public", MANUAL_COPY, "复制确认稿"),
+        ("target", FINAL, MANUAL_COPY, "public", "发送至飞书测试群"),
     ],
 )
-def test_edit_or_target_change_revokes_confirmation(controller, event, text, alias):
+def test_edit_or_target_change_revokes_confirmation(controller, event, text, old_alias, alias, cta):
     demo = build_demo(controller)
     config = demo.get_config_file()
     props = {component["id"]: component["props"] for component in config["components"]}
     state_id = next(component["id"] for component in config["components"] if component["type"] == "state")
     props = {key: value.get("label") or value.get("value") for key, value in props.items()}
     final = next(key for key, label in props.items() if label == "最终发送稿（可微调）")
-    target = next(key for key, label in props.items() if label == "目标飞书群")
-    acknowledge = next(key for key, label in props.items() if label == "我已核对最终稿内容与目标群")
+    target = next(key for key, label in props.items() if label == "目标渠道")
+    acknowledge = next(key for key, label in props.items() if label == "我已核对最终稿内容与目标渠道")
     send = next(key for key, label in props.items() if label == "发送至飞书测试群")
     trigger = (target, "input") if event == "target" else (final, event)
     dependency = next(dep for dep in config["dependencies"] if trigger in dep["targets"])
@@ -274,8 +310,8 @@ def test_edit_or_target_change_revokes_confirmation(controller, event, text, ali
 
     session_hash = "edit-confirmed-draft"
     state = demo.app.state_holder[session_hash][state_id]
-    check(controller, state)
-    controller.confirm(state, FINAL, "public", True)
+    check(controller, state, old_alias)
+    controller.confirm(state, FINAL, old_alias, True)
     old_token = state.confirm_token
 
     with TestClient(demo.app) as client:
@@ -291,22 +327,23 @@ def test_edit_or_target_change_revokes_confirmation(controller, event, text, ali
             assert response.status_code == 200, response.text
             return dict(zip(dependency["outputs"], response.json()["data"]))
 
-        same = edit(FINAL, "public")
+        same = edit(FINAL, old_alias)
         assert "value" not in same[acknowledge] and "interactive" not in same[send]
         assert state.confirm_token == old_token and state.user_acknowledged and state.can_send
 
         changed = edit(text, alias)
         assert changed[acknowledge]["value"] is False
         assert changed[send]["interactive"] is False
+        assert changed[send]["value"] == cta
         assert "value" not in changed[final]
-        assert any("内容或目标群已变更，请重新确认" in value
+        assert any("内容或目标渠道已变更，请重新确认" in value
                    for value in changed.values() if isinstance(value, str))
 
     assert state.can_confirm and not state.can_send
     assert state.confirm_token is None and not state.user_acknowledged
     with pytest.raises(ConfirmationError, match="revoked"):
         controller.confirmation_manager.consume_for_send(
-            SendRequest(token_id=old_token.token_id, final_text=FINAL, target_group_alias="public")
+            SendRequest(token_id=old_token.token_id, final_text=FINAL, target_group_alias=old_alias)
         )
     controller.sender.send.assert_not_called()
 
@@ -348,11 +385,12 @@ def test_build_demo_config_and_event_wiring(controller):
     assert isinstance(demo, gr.Blocks)
     config = demo.get_config_file()
     props = {component["id"]: component["props"] for component in config["components"]}
-    target = next(key for key, value in props.items() if value.get("label") == "目标飞书群")
+    target = next(key for key, value in props.items() if value.get("label") == "目标渠道")
     final = next(key for key, value in props.items() if value.get("label") == "最终发送稿（可微调）")
     send = next(key for key, value in props.items() if value.get("value") == "发送至飞书测试群")
     assert props[target]["choices"] == [
         ("工作人员测试群 (staff)", "staff"), ("模拟公开大群 (public)", "public"),
+        ("手动复制（微信 / QQ）", MANUAL_COPY),
     ]
     assert props[final]["interactive"] is False and props[send]["interactive"] is False
     for event in ((final, "input"), (target, "input")):
@@ -367,3 +405,109 @@ def test_build_demo_config_and_event_wiring(controller):
     assert purpose["lines"] == purpose["max_lines"] == 1
     controller.engine.check.assert_not_called()
     controller.sender.send.assert_not_called()
+
+
+def test_fresh_env_defaults_to_manual_copy_and_loads_examples(monkeypatch, tmp_path):
+    template = Path(__file__).resolve().parents[1] / ".env.example"
+    env_path = tmp_path / ".env"
+    env_path.write_bytes(template.read_bytes())
+    for key in dotenv_values(env_path):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("dotenv.main.find_dotenv", lambda: str(env_path))
+
+    controller = create_default_controller()
+    demo = build_demo(controller)
+    components = demo.get_config_file()["components"]
+    target = next(c for c in components if c["props"].get("label") == "目标渠道")
+    assert target["props"]["value"] == MANUAL_COPY
+    assert target["props"]["choices"] == [("手动复制（微信 / QQ）", MANUAL_COPY)]
+    buttons = {c["props"]["value"]: c["id"] for c in components if c["type"] == "button"}
+    assert set(buttons) == {"载入示例", "清空", "开始隐私检查", "确认并锁定", "复制确认稿"}
+    load = next(fn for fn in demo.fns.values() if (buttons["载入示例"], "click") in fn.targets)
+    state = controller.new_state()
+    for name in ("活动集合登记", "跨组任务交接"):
+        outputs = dict(zip((component._id for component in load.outputs), load.fn(state, name)))
+        assert outputs[target["id"]] == MANUAL_COPY
+        assert outputs[buttons["复制确认稿"]]["value"] == "复制确认稿"
+
+    controller.engine = Mock(spec=PrivacyEngine)
+    controller.engine.check.return_value = CheckResponse(
+        status=CheckStatus.PASS_READY, revised_text=FINAL, review=ReviewReport(passed=True),
+    )
+    controller.audit_logger = None
+    check(controller, state, MANUAL_COPY)
+    controller.confirm(state, FINAL, MANUAL_COPY, True)
+    assert state.can_send and state.confirm_token.target_group_alias == MANUAL_COPY
+
+
+def test_manual_copy_requires_confirmed_unchanged_text_and_consumes_once(controller, tmp_path):
+    logger = AuditLogger(tmp_path / "audit.jsonl")
+    controller.audit_logger = Mock(spec=AuditLogger, wraps=logger)
+    consume_for_send = controller.confirmation_manager.consume_for_send
+    consume = Mock(wraps=consume_for_send)
+    controller.confirmation_manager.consume_for_send = consume
+    demo = build_demo(controller)
+    config = demo.get_config_file()
+    components = {c["id"]: c for c in config["components"]}
+    send = next(c for c in components.values() if c["props"].get("value") == "发送至飞书测试群")
+    click = next(dep for dep in config["dependencies"] if (send["id"], "click") in dep["targets"])
+    clipboard = next(dep for dep in config["dependencies"] if dep["trigger_after"] == click["id"])
+    assert clipboard["trigger_only_on_success"] and not clipboard["backend_fn"]
+    assert clipboard["inputs"] == [click["outputs"][-1]]
+    assert components[clipboard["inputs"][0]]["props"]["visible"] is False
+    assert "navigator.clipboard.writeText(text)" in clipboard["js"]
+
+    state = controller.new_state()
+
+    def copy(text=FINAL):
+        return list(demo.fns[click["id"]].fn(state, text, MANUAL_COPY))
+
+    review = controller.engine.check.return_value.review
+    review.passed = False
+    check(controller, state, MANUAL_COPY)
+    controller.confirm(state, FINAL, MANUAL_COPY, True)
+    assert not state.can_confirm and [update[-1] for update in copy()] == [""]
+
+    review.passed = True
+    check(controller, state, MANUAL_COPY)
+    controller.confirm(state, FINAL, MANUAL_COPY, False)
+    assert state.confirm_token is None and [update[-1] for update in copy()] == [""]
+
+    pii_edit = FINAL + " 联系13812345678"
+    controller.confirm(state, pii_edit, MANUAL_COPY, True)
+    assert "最终稿仍包含未授权敏感信息" in state.delivery_html
+    assert state.confirm_token is None and [update[-1] for update in copy(pii_edit)] == [""]
+
+    controller.confirm(state, FINAL, MANUAL_COPY, True)
+    assert [update[-1] for update in copy(FINAL + " ")] == ["", ""]
+    assert state.delivery_status is SendStatus.REJECTED
+    consume.assert_not_called()
+
+    edited = FINAL + " 请组内核对。"
+    controller.confirm(state, edited, MANUAL_COPY, True)
+    token = state.confirm_token
+    updates = copy(edited)
+    assert [update[-1] for update in updates] == ["", edited]
+    final = dict(zip(click["outputs"], updates[-1]))
+    receipt = next(c["id"] for c in components.values() if c["props"].get("elem_id") == "swc-receipt")
+    assert "已复制到剪贴板，请手动粘贴至微信 / QQ 发送。" in final[receipt]
+    assert not final[send["id"]]["interactive"]
+    request = SendRequest(token_id=token.token_id, final_text=edited,
+                          target_group_alias=MANUAL_COPY, channel=ChannelType.MANUAL_COPY)
+    consume.assert_called_once_with(request)
+    with pytest.raises(ConfirmationError, match="No active confirmation token"):
+        consume_for_send(request)
+    assert [update[-1] for update in copy(edited)] == [""]
+    consume.assert_called_once()
+    assert not state.can_send
+    controller.sender.send.assert_not_called()
+
+    entries = [call.args[0] for call in controller.audit_logger.log.call_args_list]
+    sent, = [entry for entry in entries if entry.send_status is SendStatus.SENT]
+    assert (sent.channel, sent.target_group_alias) == (ChannelType.MANUAL_COPY, MANUAL_COPY)
+    assert entries[-1].is_duplicate_blocked and entries[-1].send_status is SendStatus.REJECTED
+    contents = logger.log_path.read_text()
+    stored = [AuditLogEntry.model_validate_json(line) for line in contents.splitlines()]
+    assert sum(entry.channel is ChannelType.MANUAL_COPY and entry.send_status is SendStatus.SENT
+               for entry in stored) == 1
+    assert all(text not in contents for text in (FINAL, edited, pii_edit, token.token_id))

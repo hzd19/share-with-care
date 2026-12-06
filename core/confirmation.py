@@ -4,7 +4,10 @@ from collections.abc import Iterable
 from datetime import timedelta
 from threading import Lock
 
+from core.rule_checker import scan_residual_risks
 from core.schemas import (
+    ActionDecision,
+    AudienceScope,
     CheckResponse,
     CheckStatus,
     ConfirmRequest,
@@ -27,7 +30,7 @@ class ConfirmationManager:
     ) -> None:
         self._allowed_group_aliases = frozenset(allowed_group_aliases)
         self._token_ttl = token_ttl
-        self._drafts: dict[str, CheckResponse] = {}
+        self._drafts: dict[str, tuple[CheckResponse, AudienceScope | None]] = {}
         self._tokens: dict[str, ConfirmToken] = {}
         self._token_by_draft: dict[str, str] = {}
         self._lock = Lock()
@@ -37,10 +40,10 @@ class ConfirmationManager:
         if token_id is not None:
             del self._tokens[token_id]
 
-    def register_draft(self, draft: CheckResponse) -> None:
+    def register_draft(self, draft: CheckResponse, checked_scope: AudienceScope | None = None) -> None:
         snapshot = draft.model_copy(deep=True)
         with self._lock:
-            self._drafts[snapshot.draft_id] = snapshot
+            self._drafts[snapshot.draft_id] = snapshot, checked_scope
             self._discard_token(snapshot.draft_id)
 
     def invalidate_draft(self, draft_id: str, reason: str = "Draft changed.") -> int:
@@ -68,8 +71,13 @@ class ConfirmationManager:
         text_hash = compute_text_hash(request.final_text)
         with self._lock:
             self._discard_token(draft_id)
-            draft = self._drafts.get(draft_id)
-            if draft is None or draft.status not in (
+            registered = self._drafts.get(draft_id)
+            if registered is None:
+                raise ConfirmationError("The draft is not ready for confirmation.")
+            draft, checked_scope = registered
+            if alias == "public" and checked_scope is not None and checked_scope != AudienceScope.PUBLIC_GROUP:
+                raise ConfirmationError("该草稿未按公开群受众检查，发送至公开群前请重新检查")
+            if draft.status not in (
                 CheckStatus.PASS_READY,
                 CheckStatus.REVISION_SUGGESTED,
             ):
@@ -79,6 +87,22 @@ class ConfirmationManager:
                 review is not None and not review.passed
             ):
                 raise ConfirmationError("The draft did not pass review.")
+
+            revised_text = draft.revised_text or ""
+            allowed_spans: set[str] = set()
+            for risk in draft.risks:
+                span = risk.span_text
+                in_revision = span in revised_text
+                if risk.recommended_action == ActionDecision.KEEP and in_revision:
+                    allowed_spans.add(span)
+                elif (
+                    risk.recommended_action in {ActionDecision.OMIT, ActionDecision.MASK, ActionDecision.GENERALIZE}
+                    and (not in_revision or len(span) >= 2)
+                    and span in request.final_text
+                ):
+                    raise ConfirmationError("最终稿仍包含未授权敏感信息，请修改后再确认")
+            if scan_residual_risks(request.final_text, allowed_spans=allowed_spans):
+                raise ConfirmationError("最终稿仍包含未授权敏感信息，请修改后再确认")
 
             now = utc_now()
             token = ConfirmToken(

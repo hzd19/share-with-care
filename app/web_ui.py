@@ -26,6 +26,7 @@ from core.schemas import (
     AudienceScope,
     AuditLogEntry,
     AuthorizationStatus,
+    ChannelType,
     CheckRequest,
     CheckResponse,
     CheckStatus,
@@ -51,7 +52,27 @@ _AUTHORIZATIONS = {
     AuthorizationStatus.UNAUTHORIZED: "未获授权",
     AuthorizationStatus.NOT_APPLICABLE: "不涉及他人隐私",
 }
-_GROUPS = {"staff": "工作人员测试群 (staff)", "public": "模拟公开大群 (public)"}
+_MANUAL_COPY = ChannelType.MANUAL_COPY.value
+_CHANNELS = {
+    "staff": "工作人员测试群 (staff)",
+    "public": "模拟公开大群 (public)",
+    _MANUAL_COPY: "手动复制（微信 / QQ）",
+}
+_COPIED_RECEIPT = "已复制到剪贴板，请手动粘贴至微信 / QQ 发送。"
+_COPY_TO_CLIPBOARD = """
+async (text) => {
+    if (!text) return [];
+    const receipt = document.querySelector("#swc-receipt [role='status']");
+    try {
+        await navigator.clipboard.writeText(text);
+    } catch {
+        if (receipt?.textContent.includes("已复制到剪贴板")) {
+            receipt.textContent = "剪贴板写入失败，请从最终发送稿手动复制。";
+        }
+    }
+    return [];
+}
+"""
 _PLACEHOLDER = '<p class="swc-placeholder">提交左侧原文后，在此展示风险依据与修改建议</p>'
 _LOADING = """
 <div class="swc-skeleton" aria-busy="true">
@@ -60,12 +81,12 @@ _LOADING = """
     <p>正在本机模型分析风险并生成建议稿…</p>
 </div>
 """
-_DEFAULT_RECEIPT = '<p class="swc-receipt">确认后可发送至所选测试群</p>'
-_LOCKED_RECEIPT = '<p class="swc-receipt swc-ok" role="status">最终稿已锁定，可以发送</p>'
-_CONFIRMATION_CHANGED = "内容或目标群已变更，请重新确认"
+_DEFAULT_RECEIPT = '<p class="swc-receipt">确认后可使用所选渠道</p>'
+_LOCKED_RECEIPT = '<p class="swc-receipt swc-ok" role="status">最终稿已锁定，可以交付</p>'
+_CONFIRMATION_CHANGED = "内容或目标渠道已变更，请重新确认"
 _RECEIPTS = {
     SendStatus.SENT: "已发送至飞书，请在目标群核对。",
-    SendStatus.REJECTED: "发送未执行，请核对最终稿和目标群后重新确认。",
+    SendStatus.REJECTED: "交付未执行，请核对最终稿和目标渠道后重新确认。",
     SendStatus.UNKNOWN: "发送结果未明，请先在飞书目标群人工核查，勿直接重发。",
     SendStatus.FAILED: "发送失败，请核对目标群后重新确认。",
 }
@@ -80,7 +101,11 @@ class _Input:
     purpose: str = ""
     audience_scope: str = AudienceScope.STAFF_INTERNAL.value
     authorization: str = AuthorizationStatus.UNKNOWN.value
-    target_group_alias: str | None = None
+    target_group_alias: str | None = _MANUAL_COPY
+
+
+def _delivery_label(alias: str | None) -> str:
+    return "复制确认稿" if alias == _MANUAL_COPY else "发送至飞书测试群"
 
 
 _EXAMPLES = {
@@ -164,7 +189,8 @@ class WebUIController:
         self.confirmation_manager = confirmation_manager
         self.sender = sender
         self.audit_logger = audit_logger
-        self.group_aliases = tuple(alias for alias in group_aliases if alias in _GROUPS)
+        feishu_aliases = tuple(alias for alias in group_aliases if alias in _CHANNELS and alias != _MANUAL_COPY)
+        self.group_aliases = (*feishu_aliases, _MANUAL_COPY)
         self._private_values = tuple(sorted(filter(None, private_values), key=len, reverse=True))
         self._lock = Lock()
 
@@ -177,11 +203,14 @@ class WebUIController:
                 pass
 
     def _log_send(
-        self, check: AuditLogEntry | None, status: SendStatus, duplicate: bool, started: float
+        self, check: AuditLogEntry | None, status: SendStatus, duplicate: bool, started: float,
+        channel: ChannelType,
     ) -> None:
         if self.audit_logger is None:
             return
         self._log_audit(AuditLogEntry(
+            channel=channel,
+            target_group_alias=_MANUAL_COPY if channel is ChannelType.MANUAL_COPY else None,
             audience_scope=check.audience_scope if check else AudienceScope.CUSTOM,
             check_status=check.check_status if check else CheckStatus.NEEDS_CLARIFICATION,
             risk_count=check.risk_count if check else 0,
@@ -296,7 +325,7 @@ class WebUIController:
     def clear(self, state: _State) -> _Input:
         with self._lock:
             self._reset(state)
-        return _Input(target_group_alias=next(iter(self.group_aliases), None))
+        return _Input(target_group_alias=self.group_aliases[0])
 
     def load_example(self, state: _State, name: str) -> _Input:
         self.clear(state)
@@ -367,7 +396,7 @@ class WebUIController:
                     )
                     status, result_html = self._result(response, passed)
                     if passed:
-                        self.confirmation_manager.register_draft(response)
+                        self.confirmation_manager.register_draft(response, checked_scope=snapshot.audience_scope)
                         state.draft_id = response.draft_id
                         state.final_text = final_text
                 except Exception:
@@ -378,7 +407,7 @@ class WebUIController:
                 state.pending_check = None
                 state.token_used_or_revoked = False
                 state.delivery_html = (
-                    '<p class="swc-receipt">请核对最终稿与目标群，确认后发送</p>' if state.can_confirm else ""
+                    '<p class="swc-receipt">请核对最终稿与目标渠道</p>' if state.can_confirm else ""
                 )
             if self.audit_logger is not None:
                 audit_entry = AuditLogEntry(
@@ -415,7 +444,7 @@ class WebUIController:
         state.delivery_status = status
         state.delivery_html = (
             f'<p class="swc-receipt swc-{tone}" role="status">'
-            f'<strong>{escape(status.name)}</strong> · {escape(message or _RECEIPTS[status])}</p>'
+            f'<strong>{escape(status.name)}</strong> · {self._escape(message or _RECEIPTS[status])}</p>'
         )
 
     def confirm(
@@ -441,8 +470,9 @@ class WebUIController:
                         user_acknowledged=user_acknowledged,
                     )
                 )
-            except ValueError:
-                self._receipt(state, SendStatus.REJECTED, "请核对最终稿和目标群，并勾选确认。")
+            except ValueError as error:
+                message = str(error) if isinstance(error, ConfirmationError) else ""
+                self._receipt(state, SendStatus.REJECTED, message or "请核对最终稿和目标渠道，并勾选确认。")
                 return
             state.final_text = final_text
             state.token_used_or_revoked = False
@@ -452,8 +482,10 @@ class WebUIController:
 
     def send_updates(
         self, state: _State, final_text: str, target_group_alias: str | None
-    ) -> Iterator[None]:
+    ) -> Iterator[str]:
         started = perf_counter()
+        manual_copy = target_group_alias == _MANUAL_COPY
+        channel = ChannelType.MANUAL_COPY if manual_copy else ChannelType.WEB_WEBHOOK
         with self._lock:
             audit_check = state.audit_check
             duplicate = state.token_used_or_revoked
@@ -470,35 +502,47 @@ class WebUIController:
                 self._invalidate(state)
                 self._receipt(state, SendStatus.REJECTED)
         if token is None:
-            self._log_send(audit_check, SendStatus.REJECTED, duplicate, started)
-            yield
+            self._log_send(audit_check, SendStatus.REJECTED, duplicate, started, channel)
+            yield ""
             return
 
         status = SendStatus.REJECTED
         duplicate = False
+        copy_payload = ""
         try:
-            # Disable Send in the browser before the webhook request begins.
-            yield
+            # Disable the primary action before delivery begins.
+            yield ""
             if final_text == confirmed_text and target_group_alias == token.target_group_alias:
                 request = SendRequest(
-                    token_id=token.token_id, final_text=final_text, target_group_alias=target_group_alias
+                    token_id=token.token_id, final_text=final_text,
+                    target_group_alias=target_group_alias, channel=channel,
                 )
-                status = SendStatus.UNKNOWN
-                try:
-                    result = self.sender.send(request, self.confirmation_manager)
-                    status = SendStatus(result.status)
-                    duplicate = status is SendStatus.REJECTED and result.message in _DUPLICATE_REJECTIONS
-                except Exception:
-                    # An unexpected transport error may occur after Feishu accepted the message.
-                    pass
+                if manual_copy:
+                    try:
+                        self.confirmation_manager.consume_for_send(request)
+                    except ConfirmationError as error:
+                        duplicate = str(error) in _DUPLICATE_REJECTIONS
+                    else:
+                        status = SendStatus.SENT
+                else:
+                    status = SendStatus.UNKNOWN
+                    try:
+                        result = self.sender.send(request, self.confirmation_manager)
+                        status = SendStatus(result.status)
+                        duplicate = status is SendStatus.REJECTED and result.message in _DUPLICATE_REJECTIONS
+                    except Exception:
+                        # An unexpected transport error may occur after Feishu accepted the message.
+                        pass
         finally:
             with self._lock:
                 self.confirmation_manager.invalidate_draft(draft_id)
                 if revision == state.revision:
                     state.sending = False
-                    self._receipt(state, status)
-            self._log_send(audit_check, status, duplicate, started)
-        yield
+                    if manual_copy and status is SendStatus.SENT:
+                        copy_payload = final_text
+                    self._receipt(state, status, _COPIED_RECEIPT if copy_payload else None)
+            self._log_send(audit_check, status, duplicate, started, channel)
+        yield copy_payload
 
     def send(self, state: _State, final_text: str, target_group_alias: str | None) -> None:
         for _ in self.send_updates(state, final_text, target_group_alias):
@@ -513,7 +557,7 @@ def create_default_controller() -> WebUIController:
         private_values.extend((group.webhook_url.get_secret_value(), group.secret.get_secret_value()))
     return WebUIController(
         PrivacyEngine(OllamaPrivacyClient(ollama)),
-        ConfirmationManager(groups),
+        ConfirmationManager((*groups, _MANUAL_COPY)),
         FeishuWebhookSender(groups),
         groups,
         private_values=private_values,
@@ -754,6 +798,7 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
         state = gr.State(value=controller.new_state(), delete_callback=controller.clear)
         # Capture just the revision in the chained request. The original text stays in session state.
         revision = gr.Number(precision=0, visible=False)
+        copy_payload = gr.Textbox(visible=False)
         with gr.Column(elem_id="swc-shell"):
             with gr.Row(elem_id="swc-topbar"):
                 gr.HTML(
@@ -787,15 +832,15 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                             filterable=False, min_width=0,
                         )
                         target = gr.Dropdown(
-                            [(_GROUPS[alias], alias) for alias in controller.group_aliases],
-                            value=defaults.target_group_alias, label="目标飞书群",
+                            [(_CHANNELS[alias], alias) for alias in controller.group_aliases],
+                            value=defaults.target_group_alias, label="目标渠道",
                             filterable=False, min_width=0,
                         )
                     with gr.Row(elem_classes="swc-actions"):
                         clear = gr.Button("清空", variant="secondary", scale=1, min_width=62)
                         check = gr.Button("开始隐私检查", variant="primary", scale=3, elem_classes="swc-primary")
                     gr.HTML(
-                        "<p>本机 Ollama 推理 · 仅用户确认后的最终稿会发送至飞书</p>",
+                        "<p>本机 Ollama 推理 · 仅用户确认后的最终稿可复制或发送</p>",
                         elem_classes="swc-footer",
                     )
                 with gr.Column(scale=1, elem_classes="swc-card"):
@@ -806,16 +851,18 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                         label="最终发送稿（可微调）", lines=4, max_lines=4, interactive=False, elem_id="swc-final",
                     )
                     with gr.Row(elem_classes="swc-ack-row"):
-                        acknowledged = gr.Checkbox(label="我已核对最终稿内容与目标群", interactive=False)
+                        acknowledged = gr.Checkbox(label="我已核对最终稿内容与目标渠道", interactive=False)
                     with gr.Row(elem_classes="swc-actions"):
                         confirm = gr.Button("确认并锁定", variant="secondary", interactive=False, min_width=0)
                         send = gr.Button(
-                            "发送至飞书测试群", variant="primary", interactive=False,
+                            _delivery_label(defaults.target_group_alias), variant="primary", interactive=False,
                             elem_classes="swc-primary", min_width=0,
                         )
                     delivery = gr.HTML(_DEFAULT_RECEIPT, elem_id="swc-receipt", elem_classes="swc-footer")
 
-        def right(current: _State, *, update_text: bool = True) -> tuple:
+        def right(
+            current: _State, *, update_text: bool = True, target_alias: str | None = None
+        ) -> tuple:
             editable = current.draft_id is not None and not current.sending
             can_send = current.can_send
             return (
@@ -825,7 +872,8 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                 if update_text else gr.update(interactive=editable),
                 gr.update(value=current.user_acknowledged, interactive=current.can_confirm),
                 gr.update(interactive=current.can_confirm),
-                gr.update(interactive=can_send),
+                gr.update(interactive=can_send, value=_delivery_label(target_alias))
+                if target_alias is not None else gr.update(interactive=can_send),
                 current.delivery_html or (_LOCKED_RECEIPT if can_send else _DEFAULT_RECEIPT),
                 gr.update(
                     interactive=not current.checking,
@@ -836,7 +884,8 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
         def form(values: _Input, current: _State) -> tuple:
             return (
                 values.raw_text, values.purpose, values.audience_scope,
-                values.authorization, values.target_group_alias, *right(current),
+                values.authorization, values.target_group_alias,
+                *right(current, target_alias=values.target_group_alias),
             )
 
         def start_check(current: _State, *values) -> tuple:
@@ -853,8 +902,8 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
             return right(current, update_text=False)
 
         def send_text(current: _State, text: str, alias: str | None) -> Iterator[tuple]:
-            for _ in controller.send_updates(current, text, alias):
-                yield right(current, update_text=False)
+            for payload in controller.send_updates(current, text, alias):
+                yield (*right(current, update_text=False), payload)
 
         def invalidate(current: _State) -> tuple:
             controller.invalidate(current)
@@ -866,7 +915,7 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
             if controller.invalidate_if_changed(
                 current, text, alias, invalidate_unlocked=invalidate_unlocked
             ):
-                return right(current, update_text=False)
+                return right(current, update_text=False, target_alias=alias)
             return (gr.skip(),) * len(right_outputs)
 
         def user_edit(current: _State, text: str, alias: str | None) -> tuple:
@@ -900,7 +949,9 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
         target.input(user_edit, edit_inputs, right_outputs, queue=False, trigger_mode="always_last", **options)
         acknowledged.input(withdraw, [state, acknowledged], right_outputs, queue=False, **options)
         confirm.click(confirm_text, [state, final, target, acknowledged], right_outputs, queue=False, **options)
-        send.click(send_text, [state, final, target], right_outputs, **options)
+        send.click(send_text, [state, final, target], [*right_outputs, copy_payload], **options).success(
+            None, copy_payload, js=_COPY_TO_CLIPBOARD, queue=False, **options,
+        )
     return demo
 
 

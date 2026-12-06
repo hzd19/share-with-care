@@ -22,6 +22,7 @@ from core import (
     scan_text,
 )
 from core.confirmation import ConfirmationError, ConfirmationManager
+from core.llm_client import LLMClientError
 
 
 PHONE = "13812345678"
@@ -84,6 +85,40 @@ def test_ollama_config_loads_dotenv_and_environment(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:12345")
     monkeypatch.setenv("OLLAMA_MODEL", "test-model")
     assert load_ollama_config_from_env() == OllamaConfig("http://localhost:12345", "test-model")
+
+
+@pytest.mark.parametrize("base_url", [
+    "https://ollama.example.invalid:11434",
+    "ftp://localhost:11434",
+    "http://[::1",
+])
+def test_ollama_rejects_invalid_env_url_without_http(monkeypatch, post, base_url):
+    monkeypatch.setenv("OLLAMA_BASE_URL", base_url)
+    client = OllamaPrivacyClient()
+
+    with pytest.raises(LLMClientError, match="Ollama 仅允许连接本机回环地址"):
+        client.analyze(_request(), [])
+    assert PrivacyEngine(client).check(_request()).status is CheckStatus.BLOCKED_ERROR
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize(("base_url", "endpoint"), [
+    ("  HTTP://LOCALHOST:11434/  ", "http://localhost:11434/api/chat"),
+    ("https://[::1]:11434", "https://[::1]:11434/api/chat"),
+])
+def test_ollama_loopback_bypasses_environment_proxies(monkeypatch, base_url, endpoint):
+    monkeypatch.setenv("http_proxy", "http://proxy.example.invalid:9000")
+    monkeypatch.setenv("https_proxy", "http://proxy.example.invalid:9000")
+    adapter_send = Mock()
+    _respond(adapter_send, json.dumps(_result(REVISED_TEXT)))
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", adapter_send)
+
+    result = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(base_url))).check(_request())
+
+    assert result.status is CheckStatus.REVISION_SUGGESTED
+    adapter_send.assert_called_once()
+    assert adapter_send.call_args.args[0].url == endpoint
+    assert requests.utils.select_proxy(endpoint, adapter_send.call_args.kwargs["proxies"]) is None
 
 
 @pytest.mark.parametrize(
@@ -202,6 +237,15 @@ def test_keep_allows_original_span_to_pass_review(post: Mock) -> None:
     assert result.review is not None and result.review.passed
     assert result.risks[0].recommended_action is ActionDecision.KEEP
     assert result.draft_content_hash == compute_text_hash(RAW_TEXT)
+    manager = ConfirmationManager({"course"})
+    manager.register_draft(result)
+    token = manager.confirm(ConfirmRequest(
+        draft_id=result.draft_id,
+        final_text=RAW_TEXT + "请准时。",
+        target_group_alias="course",
+        user_acknowledged=True,
+    ))
+    assert token.matches(RAW_TEXT + "请准时。", "course")
 
 
 @pytest.mark.parametrize(

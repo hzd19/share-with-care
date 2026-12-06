@@ -11,10 +11,13 @@ import requests
 
 from core.confirmation import ConfirmationError, ConfirmationManager
 from core.schemas import (
+    ActionDecision,
+    AudienceScope,
     CheckResponse,
     CheckStatus,
     ConfirmRequest,
     ReviewReport,
+    RiskItem,
     SendRequest,
     SendStatus,
 )
@@ -155,6 +158,72 @@ def test_revision_requires_passing_review(
 
     with pytest.raises(ConfirmationError):
         manager.confirm(confirmation_request(draft.draft_id))
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("identifier", ["13812345678", "学号：AB202612"])
+def test_reinserted_pii_revokes_confirmation(delivery, post, identifier):
+    manager, sender = delivery
+    draft = CheckResponse(status=CheckStatus.PASS_READY, revised_text=FINAL_TEXT)
+    manager.register_draft(draft)
+    request = confirmation_request(draft.draft_id)
+    token = manager.confirm(request)
+    edited = request.model_copy(update={"final_text": f"{FINAL_TEXT} {identifier}"})
+
+    with pytest.raises(ConfirmationError, match="最终稿仍包含未授权敏感信息，请修改后再确认"):
+        manager.confirm(edited)
+
+    original = SendRequest(token_id=token.token_id, final_text=FINAL_TEXT, target_group_alias="staff")
+    assert sender.send(original, manager).status is SendStatus.REJECTED
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("scope", [AudienceScope.STAFF_INTERNAL, AudienceScope.COURSE_TEAM, AudienceScope.CUSTOM])
+def test_nonpublic_draft_requires_recheck_for_public_group(delivery, post, scope):
+    manager, _ = delivery
+    draft = CheckResponse(status=CheckStatus.PASS_READY, revised_text=FINAL_TEXT)
+    manager.register_draft(draft, checked_scope=scope)
+
+    with pytest.raises(ConfirmationError, match="该草稿未按公开群受众检查，发送至公开群前请重新检查"):
+        manager.confirm(confirmation_request(draft.draft_id, "public"))
+
+    assert manager.confirm(confirmation_request(draft.draft_id, "staff")).target_group_alias == "staff"
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("revised_text", [FINAL_TEXT, f"{FINAL_TEXT} 微信 lin_private99"])
+def test_model_flagged_wechat_id_blocks_confirmation(delivery, post, revised_text):
+    manager, _ = delivery
+    draft = CheckResponse(
+        status=CheckStatus.REVISION_SUGGESTED,
+        revised_text=revised_text,
+        review=ReviewReport(passed=True),
+        risks=[RiskItem(span_text="lin_private99", recommended_action=ActionDecision.OMIT,
+                        reason="未经授权的微信号")],
+    )
+    manager.register_draft(draft)
+    edited = confirmation_request(draft.draft_id).model_copy(
+        update={"final_text": f"{FINAL_TEXT} 微信 lin_private99"}
+    )
+
+    with pytest.raises(ConfirmationError, match="最终稿仍包含未授权敏感信息，请修改后再确认"):
+        manager.confirm(edited)
+    post.assert_not_called()
+
+
+def test_keep_span_omitted_from_revised_text_cannot_be_reinserted(delivery, post):
+    manager, _ = delivery
+    phone = "13812345678"
+    draft = CheckResponse(
+        status=CheckStatus.PASS_READY,
+        revised_text=FINAL_TEXT,
+        risks=[RiskItem(span_text=phone, recommended_action=ActionDecision.KEEP, reason="联系方式")],
+    )
+    manager.register_draft(draft)
+    edited = confirmation_request(draft.draft_id).model_copy(update={"final_text": f"{FINAL_TEXT} {phone}"})
+
+    with pytest.raises(ConfirmationError, match="最终稿仍包含未授权敏感信息，请修改后再确认"):
+        manager.confirm(edited)
     post.assert_not_called()
 
 
