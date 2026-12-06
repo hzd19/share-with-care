@@ -25,6 +25,7 @@ from core.schemas import (
     CheckStatus,
     ReviewReport,
     RiskItem,
+    RiskSeverity,
     SendRequest,
     SendResult,
     SendStatus,
@@ -136,10 +137,14 @@ def check_events(controller):
     finish = next(dep for dep in dependencies if dep["trigger_after"] == start["id"])
     actions = {
         name: next(dep for dep in dependencies if (buttons[name], "click") in dep["targets"])
-        for name in ("清空", "载入示例", "确认并锁定")
+        for name in ("清空", "载入示例", "确认并锁定", "编辑原文")
     }
     receipt_id = next(c["id"] for c in config["components"] if c["props"].get("elem_id") == "swc-receipt")
     assert actions["确认并锁定"]["outputs"][5:7] == [buttons["发送至飞书测试群"], receipt_id]
+    original_ids = {c["props"].get("elem_id"): c["id"] for c in config["components"]}
+    assert finish["outputs"][-3:] == [
+        original_ids[elem_id] for elem_id in ("swc-raw", "swc-raw-annotated", "swc-edit-raw")
+    ]
     session_hash = "two-step-check"
     state = demo.app.state_holder[session_hash][start["inputs"][0]]
     with TestClient(demo.app) as client:
@@ -163,7 +168,7 @@ def test_two_step_check_renders_skeleton_then_restores_controls(controller, chec
     assert finish["outputs"] == start["outputs"][:-1]
     assert finish["inputs"] == [start["inputs"][0], start["outputs"][-1]]
 
-    header, skeleton, draft, ack, confirm, send, receipt, button, revision = invoke(
+    header, skeleton, draft, ack, confirm, send, receipt, button, raw, annotated, edit, revision = invoke(
         start, FINAL, "通知交接安排", AudienceScope.PUBLIC_GROUP, AuthorizationStatus.UNAUTHORIZED, "public",
     )
     assert revision == state.revision == 1 and state.checking and state.raw_text == FINAL
@@ -173,17 +178,19 @@ def test_two_step_check_renders_skeleton_then_restores_controls(controller, chec
     assert "正在本机分析隐私风险，请稍候…" in receipt
     assert not any(control["interactive"] for control in (draft, ack, confirm, send, button))
     assert draft["value"] == "" and ack["value"] is False and button["value"] == "检查中…"
+    assert raw["visible"] and not annotated["visible"] and not edit["visible"]
     controller.engine.check.assert_not_called()
 
     if fails:
         controller.engine.check.side_effect = RuntimeError(f"Traceback: {WEBHOOK} {SECRET}")
-    header, result, draft, ack, confirm, send, receipt, button = invoke(finish, revision)
+    header, result, draft, ack, confirm, send, receipt, button, raw, annotated, edit = invoke(finish, revision)
     status = "检查异常" if fails else "建议修改"
-    assert header.count(status) == 1 and status not in result
+    assert header.count(f'role="status">{status}</span>') == 1 and status not in result
     assert "swc-skeleton" not in result and "请稍候" not in receipt
     assert all(control["interactive"] is (not fails) for control in (draft, ack, confirm))
     assert send["interactive"] is False and draft["value"] == ("" if fails else FINAL)
     assert button["interactive"] is True and button["value"] == "开始隐私检查"
+    assert raw["visible"] and not annotated["visible"] and not edit["visible"]
     assert not state.checking and state.revision == revision
     request = controller.engine.check.call_args.args[0]
     assert (request.raw_text, request.context.purpose, request.context.audience_scope,
@@ -219,6 +226,45 @@ def test_confirmation_rejection_updates_receipt_and_disables_send(
     controller.sender.send.assert_not_called()
 
 
+@pytest.mark.parametrize("action", ["编辑原文", "清空", "载入示例"])
+def test_annotated_original_switches_back_to_editor_and_revokes_confirmation(
+    controller, check_events, action,
+):
+    state, start, finish, actions, invoke = check_events
+    raw_text = "宿舍号<412>，联系号码"
+    controller.engine.check.return_value.risks = [
+        RiskItem(span_text="宿舍号<412>", severity=RiskSeverity.HIGH, reason="仅供内部登记"),
+        RiskItem(span_text="联系号码", severity=RiskSeverity.LOW, reason="可用群内回复"),
+    ]
+    *_, revision = invoke(
+        start, raw_text, "通知交接安排", AudienceScope.PUBLIC_GROUP, AuthorizationStatus.UNAUTHORIZED, MANUAL_COPY,
+    )
+    _, result, _, _, _, _, _, _, raw, annotation, edit = invoke(finish, revision)
+    assert not raw["visible"] and annotation["visible"] and edit["visible"]
+    assert '<mark class="swc-mark swc-sev-high">宿舍号&lt;412&gt;' in annotation["value"]
+    assert '<mark class="swc-mark">联系号码' in annotation["value"]
+    assert '<sup class="swc-badge swc-sev-high">1</sup> 仅供内部登记' in result
+    assert '<sup class="swc-badge">2</sup> 可用群内回复' in result
+    assert all(text not in result for text in ("宿舍号", "联系号码", "swc-mark"))
+
+    invoke(actions["确认并锁定"], FINAL, MANUAL_COPY, True)
+    token = state.confirm_token
+    assert state.can_send
+    args = ["活动集合登记"] if action == "载入示例" else []
+    outputs = invoke(actions[action], *args)
+    restored = outputs[-3] if action == "编辑原文" else outputs[0]
+    assert restored["visible"] and not outputs[-2]["visible"] and not outputs[-1]["visible"]
+    assert outputs[-2]["value"] == "" and not state.annotated_html and not state.can_send
+    if action == "编辑原文":
+        assert "value" not in restored and "value" not in outputs[2]
+        assert outputs[3]["value"] is False and outputs[5]["interactive"] is False
+    with pytest.raises(ConfirmationError, match="revoked"):
+        controller.confirmation_manager.consume_for_send(
+            SendRequest(token_id=token.token_id, final_text=FINAL,
+                        target_group_alias=MANUAL_COPY, channel=ChannelType.MANUAL_COPY),
+        )
+
+
 @pytest.mark.parametrize("action", ["清空", "载入示例"])
 @pytest.mark.parametrize("while_running", [False, True])
 def test_stale_check_skips_every_output(controller, check_events, action, while_running):
@@ -231,7 +277,8 @@ def test_stale_check_skips_every_output(controller, check_events, action, while_
         args = [] if action == "清空" else ["活动集合登记"]
         outputs = invoke(reset_events[action], *args)
         assert "待检查" in outputs[5]
-        assert outputs[-1]["interactive"] is True and outputs[-1]["value"] == "开始隐私检查"
+        assert outputs[-3]["interactive"] is True and outputs[-3]["value"] == "开始隐私检查"
+        assert outputs[0]["visible"] and not outputs[-2]["visible"] and not outputs[-1]["visible"]
 
     if while_running:
         def complete(_request):
@@ -378,10 +425,11 @@ def test_result_escapes_model_fields_and_redacts_credentials(controller):
 
     check(controller, state, raw_text=f"{markup} {WEBHOOK} {SECRET} {UNCONFIGURED_WEBHOOK}")
 
-    assert state.result_html.count(escape(markup)) == 3
-    assert f'<mark class="swc-mark">{escape(markup)}<sup class="swc-badge">1</sup></mark>' in state.result_html
+    assert state.result_html.count(escape(markup)) == 2
+    assert f'<mark class="swc-mark">{escape(markup)}<sup class="swc-badge">1</sup></mark>' in state.annotated_html
     for forbidden in (markup, WEBHOOK, SECRET, UNCONFIGURED_WEBHOOK, "private-key", "signing", "another-key"):
         assert forbidden not in state.result_html
+        assert forbidden not in state.annotated_html
     for forbidden in (WEBHOOK, SECRET, UNCONFIGURED_WEBHOOK):
         assert forbidden not in state.final_text
 
@@ -398,8 +446,9 @@ def test_inline_risks_follow_source_order_without_repeating_spans(controller):
                  reason="第二处理由"),
         RiskItem(span_text="稿外<片段>", reason="无法<定位>"),
         RiskItem(span_text=span, start_idx=0, end_idx=len(span), reason="第一处理由"),
-        RiskItem(span_text="宿舍号", reason="无需公开"),
-        RiskItem(span_text="原文", recommended_action=ActionDecision.KEEP, reason="保留意见"),
+        RiskItem(span_text="宿舍号", severity=RiskSeverity.HIGH, reason="无需公开"),
+        RiskItem(span_text="原文", severity=RiskSeverity.LOW,
+                 recommended_action=ActionDecision.KEEP, reason="保留意见"),
     ]
     response.kept_summary = ["日期", "<集合地点>"]
     response.omitted_summary = ["重复摘要"]
@@ -407,17 +456,16 @@ def test_inline_risks_follow_source_order_without_repeating_spans(controller):
     check(controller, state, raw_text=raw_text)
 
     assert state.raw_text == raw_text
-    source, details = state.result_html.split('<hr class="swc-divider">')
-    assert source == (
-        '<div class="swc-result"><div class="swc-source">&lt;原文&gt; '
+    assert state.annotated_html == (
+        '&lt;原文&gt; '
         '<mark class="swc-mark">备用电话<sup class="swc-badge">1</sup></mark>\n'
-        '<mark class="swc-mark">宿舍号<sup class="swc-badge">2</sup></mark> &amp; '
-        '<mark class="swc-mark">备用电话<sup class="swc-badge">3</sup></mark></div>'
+        '<mark class="swc-mark swc-sev-high">宿舍号<sup class="swc-badge swc-sev-high">2</sup></mark> &amp; '
+        '<mark class="swc-mark">备用电话<sup class="swc-badge">3</sup></mark>'
     )
-    assert details == (
-        '<ol class="swc-reasons">'
+    assert state.result_html == (
+        '<div class="swc-result"><ol class="swc-reasons">'
         '<li><sup class="swc-badge">1</sup> 第一处理由</li>'
-        '<li><sup class="swc-badge">2</sup> 无需公开</li>'
+        '<li><sup class="swc-badge swc-sev-high">2</sup> 无需公开</li>'
         '<li><sup class="swc-badge">3</sup> 第二处理由</li>'
         '<li><sup class="swc-badge">4</sup> 稿外&lt;片段&gt; · 无法&lt;定位&gt;</li></ol>'
         '<p class="swc-kept"><span class="swc-kept-tag">保留</span> 日期 · &lt;集合地点&gt;</p></div>'
@@ -442,8 +490,8 @@ def test_overlapping_risk_reasons_survive_without_overlapping_marks(controller):
 
     check(controller, state, raw_text="甲乙甲乙")
 
-    source, details = state.result_html.split('<hr class="swc-divider">')
-    assert source.count('<mark class="swc-mark">') == 2
+    details = state.result_html
+    assert state.annotated_html.count('<mark class="swc-mark">') == 2
     assert "乙甲" not in details
     assert '<sup class="swc-badge">1</sup> 使用有效索引' in details
     assert '<sup class="swc-badge">2</sup> 搜索避开已定位片段' in details
@@ -465,6 +513,7 @@ def test_pass_ready_without_actionable_risks_shows_compact_result(controller, ke
     check(controller, state)
 
     assert "未发现需要修改的隐私风险。" in state.result_html
+    assert not state.annotated_html
     assert ("swc-kept-tag" in state.result_html) is bool(kept_summary)
     for forbidden in ("swc-mark", "swc-divider", "保留理由", "重复摘要"):
         assert forbidden not in state.result_html
@@ -493,6 +542,10 @@ def test_build_demo_config_and_event_wiring(controller):
     assert example["container"] is False and example["min_width"] == 165
     purpose = next(value for value in props.values() if value.get("label") == "分享目的")
     assert purpose["lines"] == purpose["max_lines"] == 1
+    ids = {value["elem_id"]: value for value in props.values() if value.get("elem_id")}
+    assert ids["swc-raw"]["visible"]
+    assert not ids["swc-raw-annotated"]["visible"] and not ids["swc-edit-raw"]["visible"]
+    assert ids["swc-raw-annotated"]["label"] == "待分享原文（已标出风险）"
     controller.engine.check.assert_not_called()
     controller.sender.send.assert_not_called()
 
@@ -512,7 +565,7 @@ def test_fresh_env_defaults_to_manual_copy_and_loads_examples(monkeypatch, tmp_p
     assert target["props"]["value"] == MANUAL_COPY
     assert target["props"]["choices"] == [("手动复制（微信 / QQ）", MANUAL_COPY)]
     buttons = {c["props"]["value"]: c["id"] for c in components if c["type"] == "button"}
-    assert set(buttons) == {"载入示例", "清空", "开始隐私检查", "确认并锁定", "复制确认稿"}
+    assert set(buttons) == {"载入示例", "清空", "开始隐私检查", "确认并锁定", "复制确认稿", "编辑原文"}
     load = next(fn for fn in demo.fns.values() if (buttons["载入示例"], "click") in fn.targets)
     state = controller.new_state()
     for name in ("活动集合登记", "跨组任务交接"):

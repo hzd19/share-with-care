@@ -78,7 +78,8 @@ async (text) => {
     return [];
 }
 """
-_PLACEHOLDER = '<p class="swc-placeholder">提交左侧原文后，在此展示风险依据与修改建议</p>'
+_PLACEHOLDER = '<p class="swc-placeholder">提交左侧原文后，在此展示修改依据</p>'
+_ANNOTATED_LABEL = "待分享原文（已标出风险）"
 _LOADING = """
 <div class="swc-skeleton" aria-busy="true">
     <div class="swc-skeleton-bar" aria-hidden="true"></div>
@@ -187,6 +188,7 @@ class _State:
     revision: int = 0
     draft_id: str | None = None
     raw_text: str = ""
+    annotated_html: str = ""
     final_text: str = ""
     result_html: str = _PLACEHOLDER
     check_status: tuple[str, str] = ("待检查", "neutral")
@@ -280,7 +282,7 @@ class WebUIController:
     def _escape(self, value: str) -> str:
         return escape(self._safe_text(value))
 
-    def _risk_details(self, raw_text: str, risks: list[RiskItem]) -> str:
+    def _risk_details(self, raw_text: str, risks: list[RiskItem]) -> tuple[str, str]:
         def sev_cls(risk: RiskItem) -> str:
             return " swc-sev-high" if risk.severity is RiskSeverity.HIGH else ""
 
@@ -307,15 +309,18 @@ class WebUIController:
             reasons.append(f"<li>{badge(index, risk)} {span}{self._escape(risk.reason)}</li>")
 
         return (
-            f'<div class="swc-source">{"".join(source)}</div><hr class="swc-divider">'
-            f'<ol class="swc-reasons">{"".join(reasons)}</ol>'
+            "".join(source),
+            f'<ol class="swc-reasons">{"".join(reasons)}</ol>',
         )
 
-    def _result(self, raw_text: str, response: CheckResponse, passed: bool) -> tuple[tuple[str, str], str]:
+    def _result(
+        self, raw_text: str, response: CheckResponse, passed: bool
+    ) -> tuple[tuple[str, str], str, str]:
         def items(values: Iterable[str]) -> str:
             return "".join(f"<li>{self._escape(value)}</li>" for value in values)
 
         status = response.status
+        annotated_html = ""
         if status is CheckStatus.NEEDS_CLARIFICATION:
             title, tone = "需补充信息", "warn"
             details = f"<ul>{items(response.clarification_questions)}</ul>"
@@ -330,7 +335,7 @@ class WebUIController:
             risks = response.risks + (review.residual_risks if review and not passed else [])
             risks = [risk for risk in risks if risk.recommended_action is not ActionDecision.KEEP]
             if risks:
-                details = self._risk_details(raw_text, risks)
+                annotated_html, details = self._risk_details(raw_text, risks)
             elif passed:
                 details = "<p>未发现需要修改的隐私风险。</p>"
             else:
@@ -340,7 +345,7 @@ class WebUIController:
             if response.kept_summary:
                 kept = " · ".join(self._escape(item) for item in response.kept_summary)
                 details += f'<p class="swc-kept"><span class="swc-kept-tag">保留</span> {kept}</p>'
-        return (title, tone), f'<div class="swc-result">{details}</div>'
+        return (title, tone), f'<div class="swc-result">{details}</div>', annotated_html
 
     def new_state(self) -> _State:
         return _State()
@@ -356,6 +361,11 @@ class WebUIController:
     def invalidate(self, state: _State) -> None:
         with self._lock:
             self._invalidate_input(state)
+
+    def edit_original(self, state: _State) -> None:
+        with self._lock:
+            self._invalidate_input(state)
+            state.annotated_html = ""
 
     def _invalidate_input(self, state: _State) -> None:
         if state.checking:
@@ -393,6 +403,7 @@ class WebUIController:
         state.revision += 1
         state.draft_id = None
         state.raw_text = ""
+        state.annotated_html = ""
         state.final_text = ""
         state.result_html = _PLACEHOLDER
         state.check_status = ("待检查", "neutral")
@@ -468,11 +479,11 @@ class WebUIController:
                 and response.review.passed
                 and bool(final_text.strip())
             )
-            status, result_html = self._result(raw_text, response, passed)
+            status, result_html, annotated_html = self._result(raw_text, response, passed)
         except Exception:
             response = CheckResponse(status=CheckStatus.BLOCKED_ERROR)
             passed = False
-            status, result_html = self._result(raw_text, response, passed)
+            status, result_html, annotated_html = self._result(raw_text, response, passed)
 
         audit_entry = None
         with self._lock:
@@ -485,9 +496,10 @@ class WebUIController:
                         state.final_text = final_text
                 except Exception:
                     response = CheckResponse(status=CheckStatus.BLOCKED_ERROR)
-                    status, result_html = self._result(raw_text, response, False)
+                    status, result_html, annotated_html = self._result(raw_text, response, False)
                 state.check_status = status
                 state.result_html = result_html
+                state.annotated_html = annotated_html
                 state.pending_check = None
                 state.token_used_or_revoked = False
                 state.delivery_html = (
@@ -703,7 +715,7 @@ _CSS = """
     --form-gap-width: 0px;
 }
 #swc-workspace > .swc-card {
-    height: clamp(620px, calc(100dvh - 86px), 880px); box-sizing: border-box; padding: 20px; gap: 14px;
+    height: clamp(640px, calc(100dvh - 86px), 880px); box-sizing: border-box; padding: 20px; gap: 14px;
     display: flex; flex-direction: column; min-width: 0 !important;
     background: var(--swc-surface); border: 1px solid var(--swc-border); border-radius: 14px;
 }
@@ -712,19 +724,33 @@ _CSS = """
     box-shadow: none !important; padding: 0 !important;
 }
 #swc-workspace .form { overflow: visible; gap: 0; }
-#swc-workspace .form:has(#swc-raw),
-#swc-workspace #swc-raw,
-#swc-workspace #swc-raw > label,
-#swc-workspace #swc-raw .input-container {
-    flex: 1 1 0 !important; display: flex !important; flex-direction: column !important;
+#swc-workspace .swc-primary-slot {
+    flex: 1 1 0; min-height: 200px;
+    display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); gap: 0;
+}
+#swc-workspace .swc-primary-slot > * { grid-area: 1 / 1; min-height: 0; }
+#swc-workspace .form:has(:is(#swc-raw, #swc-final)):not(.hidden),
+#swc-workspace :is(#swc-raw, #swc-final):not(.hidden),
+#swc-workspace :is(#swc-raw, #swc-final) > label,
+#swc-workspace :is(#swc-raw, #swc-final) .input-container,
+#swc-workspace #swc-raw-annotated .html-container,
+#swc-workspace #swc-raw-annotated .html-container > div {
+    flex: 1 1 0; display: flex; flex-direction: column;
     min-height: 0 !important; height: auto !important;
 }
 #swc-workspace .swc-field-label {
-    display: block; margin: 0 0 -8px; padding: 0; height: 18px; flex: 0 0 18px;
+    display: block; margin: 0; padding: 0; height: 18px; flex: 0 0 18px;
     font-size: 12.5px; font-weight: 600; line-height: 18px; color: var(--swc-muted);
 }
-#swc-workspace :is(#swc-raw, #swc-final, .swc-fields .block) { overflow: visible; }
-#swc-workspace .swc-header-slot { height: 28px; flex: 0 0 28px; }
+#swc-workspace :is(#swc-raw, #swc-final, .swc-metadata .block) { overflow: visible; }
+#swc-workspace .swc-header-slot { height: 28px; flex: 0 0 28px; align-items: center; flex-wrap: nowrap; }
+#swc-edit-raw {
+    flex: 0 0 auto; height: 26px; min-height: 0; padding: 0 10px;
+    border: 1px solid var(--swc-border); border-radius: 999px;
+    background: #eef2ee; color: var(--swc-muted); box-shadow: none;
+    font-size: 12.5px; white-space: nowrap;
+}
+#swc-edit-raw:hover { background: #e4ebe5; }
 .swc-header {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     height: 28px;
@@ -745,36 +771,49 @@ _CSS = """
     animation: swc-pulse 1.6s ease-in-out infinite;
 }
 
+#swc-workspace .swc-context { flex: 0 0 auto; height: 216px; gap: 14px; }
+#swc-workspace .swc-metadata { gap: 12px; }
+#swc-workspace .swc-metadata > * { flex: 0 0 64px; height: 64px; }
+#swc-workspace .swc-rationale { flex: 0 0 auto; gap: 6px; }
 #swc-workspace .swc-fields { flex-wrap: nowrap; gap: 12px; }
 #swc-workspace .swc-fields .form { gap: 12px; }
 #swc-workspace [data-testid="block-info"] {
-    display: block; margin: 0 0 6px; padding: 0;
+    display: block; box-sizing: border-box; height: 18px; flex: 0 0 18px;
+    margin: 0 0 6px; padding: 0; border: 0;
     font-size: 12.5px; font-weight: 600; line-height: 18px; color: var(--swc-muted);
 }
-#swc-workspace :is(textarea, .swc-purpose input, .swc-fields .wrap:has(> .wrap-inner)),
+#swc-workspace :is(textarea, .swc-purpose input, .swc-metadata .wrap:has(> .wrap-inner), .swc-annotated-surface),
 #swc-example .wrap:has(> .wrap-inner) {
     box-sizing: border-box; border: 1px solid var(--swc-control-border);
     background: var(--swc-control); border-radius: 10px; box-shadow: none;
     color: var(--swc-ink);
 }
-#swc-workspace :is(textarea:focus, .swc-purpose input:focus, .swc-fields .wrap:has(> .wrap-inner):focus-within),
+#swc-workspace :is(textarea:focus, .swc-purpose input:focus, .swc-metadata .wrap:has(> .wrap-inner)),
 #swc-example .wrap:has(> .wrap-inner):focus-within {
     background: var(--swc-surface); border-color: var(--swc-teal); box-shadow: var(--swc-focus); outline: 0;
 }
 #swc-workspace textarea { resize: none; overflow-y: auto; }
-#swc-raw textarea { flex: 1 1 0 !important; height: 100% !important; min-height: 200px !important; max-height: none !important; }
-#swc-final textarea { height: 108px !important; }
-#swc-workspace :is(.swc-purpose input, .swc-fields .wrap:has(> .wrap-inner)),
+#swc-workspace :is(#swc-raw, #swc-final) textarea,
+#swc-workspace .swc-annotated-surface {
+    flex: 1 1 0; height: 100% !important; min-height: 0 !important; max-height: none !important;
+    padding: 10px 12px; font-size: 14px; line-height: 1.6;
+}
+#swc-workspace #swc-raw-annotated { overflow: hidden; }
+#swc-workspace #swc-raw-annotated .html-container { height: 100% !important; }
+#swc-workspace #swc-raw-annotated .html-container > div { gap: 6px; }
+.swc-annotated-surface { overflow: hidden auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+#swc-workspace :is(.swc-purpose textarea, .swc-purpose input, .swc-metadata .wrap:has(> .wrap-inner)),
 #swc-example .wrap:has(> .wrap-inner),
 #swc-workspace .swc-actions button, #swc-examples > button {
     height: 40px; min-height: 40px; max-height: 40px; box-sizing: border-box;
 }
-#swc-workspace .swc-fields .wrap:has(> .wrap-inner) { padding-inline: 10px 32px; }
-#swc-workspace .swc-fields .wrap-inner { position: static; }
-#swc-workspace .swc-fields .secondary-wrap { min-width: 0; }
-#swc-workspace .swc-fields .icon-wrap { right: 10px; width: 16px; }
-#swc-workspace .swc-fields input[role="combobox"] { margin-inline: 0; }
-#swc-workspace .swc-fields input, #swc-example input {
+#swc-workspace .swc-purpose textarea { white-space: pre; overflow: auto hidden; }
+#swc-workspace .swc-metadata .wrap:has(> .wrap-inner) { padding-inline: 10px 32px; }
+#swc-workspace .swc-metadata .wrap-inner { position: static; }
+#swc-workspace .swc-metadata .secondary-wrap { min-width: 0; }
+#swc-workspace .swc-metadata .icon-wrap { right: 10px; width: 16px; }
+#swc-workspace .swc-metadata input[role="combobox"] { margin-inline: 0; }
+#swc-workspace .swc-metadata input, #swc-example input {
     min-width: 0; text-overflow: ellipsis;
 }
 #swc-workspace .swc-actions { height: 40px; flex: 0 0 40px; gap: 8px; margin-top: auto; }
@@ -796,7 +835,7 @@ _CSS = """
 }
 
 #swc-workspace #swc-result {
-    flex: 1 1 0; min-height: 224px; box-sizing: border-box;
+    height: 154px; flex: 0 0 154px; min-height: 0; box-sizing: border-box;
     overflow: hidden auto !important; overflow-wrap: anywhere;
     background: var(--swc-control) !important;
     border: 1px solid var(--swc-control-border) !important; border-radius: 10px;
@@ -804,7 +843,7 @@ _CSS = """
 #swc-workspace #swc-result .html-container { height: 100%; }
 #swc-workspace #swc-result:has(.swc-placeholder) { border-style: dashed !important; }
 .swc-placeholder {
-    height: 100%; min-height: 222px; display: grid; place-items: center; margin: 0; padding: 14px;
+    height: 100%; display: grid; place-items: center; margin: 0; padding: 14px;
     box-sizing: border-box; color: var(--swc-muted); text-align: center;
 }
 .swc-result, .swc-skeleton { padding: 12px 14px; font-size: 13px; }
@@ -813,7 +852,6 @@ _CSS = """
 .swc-result li + li { margin-top: 5px; }
 .swc-review, .swc-receipt.swc-warn { color: #7a4b15; }
 .swc-receipt.swc-ok { color: #125444; }
-.swc-source { white-space: pre-wrap; }
 .swc-mark { background: #fde9cf; color: #7a4b15; border-radius: 4px; padding: 0 2px; }
 .swc-mark.swc-sev-high { background: #fdecec; color: #8f2d24; }
 .swc-badge {
@@ -823,7 +861,6 @@ _CSS = """
 }
 .swc-badge.swc-sev-high { background: #c53b2d; }
 .swc-mark .swc-badge { margin-inline-start: .2em; }
-.swc-divider { border: 0; border-top: 1px solid #e2e8e3; margin: 8px 0; }
 .swc-reasons { list-style: none; padding: 0; margin: 0; }
 .swc-reasons .swc-badge { vertical-align: baseline; }
 .swc-kept { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -856,7 +893,6 @@ _CSS = """
 .swc-footer p { margin: 0; color: var(--swc-muted); overflow-wrap: anywhere; }
 @media (max-width: 1023px) {
     #swc-workspace { flex-direction: column; }
-    #swc-workspace > .swc-card { height: auto; }
 }
 @media (max-width: 680px) {
     #swc-shell { padding-inline: 10px; }
@@ -887,7 +923,7 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
     def status_header(current: _State) -> str:
         title, tone = current.check_status
         return (
-            '<div class="swc-header"><h2>检查结果与确认发送</h2>'
+            '<div class="swc-header"><h2>建议修改与确认发送</h2>'
             f'<span class="swc-pill swc-{tone}" role="status">{escape(title)}</span></div>'
         )
 
@@ -911,23 +947,38 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                     load = gr.Button("载入示例", variant="secondary", min_width=76, scale=0)
             with gr.Row(equal_height=False, elem_id="swc-workspace"):
                 with gr.Column(scale=1, elem_classes="swc-card"):
-                    gr.HTML('<div class="swc-header"><h2>输入与情境</h2></div>', elem_classes="swc-header-slot")
-                    raw = gr.Textbox(label="待分享原文", lines=5, max_lines=5, elem_id="swc-raw")
-                    with gr.Row(elem_classes="swc-fields"):
+                    with gr.Row(elem_classes="swc-header-slot"):
+                        gr.HTML('<div class="swc-header"><h2>输入与情境</h2></div>')
+                        edit_raw = gr.Button(
+                            "编辑原文", variant="secondary", visible=False,
+                            elem_id="swc-edit-raw", min_width=0, scale=0,
+                        )
+                    with gr.Column(elem_classes="swc-primary-slot", min_width=0):
+                        raw = gr.Textbox(label="待分享原文", lines=5, max_lines=5, elem_id="swc-raw")
+                        annotated = gr.HTML(
+                            "", label=_ANNOTATED_LABEL, elem_id="swc-raw-annotated",
+                            visible=False, apply_default_css=False,
+                            html_template=(
+                                '<span id="swc-annotated-label" class="swc-field-label">${label}</span>'
+                                '<div class="swc-annotated-surface" role="region" '
+                                'aria-labelledby="swc-annotated-label" tabindex="0">${value}</div>'
+                            ),
+                        )
+                    with gr.Column(elem_classes=["swc-context", "swc-metadata"], min_width=0):
                         purpose = gr.Textbox(
                             label="分享目的", lines=1, max_lines=1, min_width=0, elem_classes="swc-purpose",
                         )
-                        audience = gr.Dropdown(
-                            [(label, key.value) for key, label in _AUDIENCES.items()],
-                            value=defaults.audience_scope, label="受众范围",
-                            filterable=False, min_width=0,
-                        )
-                    with gr.Row(elem_classes="swc-fields"):
-                        authorization = gr.Dropdown(
-                            [(label, key.value) for key, label in _AUTHORIZATIONS.items()],
-                            value=defaults.authorization, label="授权状态",
-                            filterable=False, min_width=0,
-                        )
+                        with gr.Row(elem_classes="swc-fields"):
+                            audience = gr.Dropdown(
+                                [(label, key.value) for key, label in _AUDIENCES.items()],
+                                value=defaults.audience_scope, label="受众范围",
+                                filterable=False, min_width=0, scale=1,
+                            )
+                            authorization = gr.Dropdown(
+                                [(label, key.value) for key, label in _AUTHORIZATIONS.items()],
+                                value=defaults.authorization, label="授权状态",
+                                filterable=False, min_width=0, scale=1,
+                            )
                         target = gr.Dropdown(
                             [(_CHANNELS[alias], alias) for alias in controller.group_aliases],
                             value=defaults.target_group_alias, label="目标渠道",
@@ -942,13 +993,16 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                     )
                 with gr.Column(scale=1, elem_classes="swc-card"):
                     header = gr.HTML(status_header(controller.new_state()), elem_classes="swc-header-slot")
-                    gr.HTML("<span>风险分析与修改依据</span>", elem_classes="swc-field-label")
-                    result = gr.HTML(_PLACEHOLDER, elem_id="swc-result")
-                    final = gr.Textbox(
-                        label="最终发送稿（可微调）", lines=4, max_lines=4, interactive=False, elem_id="swc-final",
-                    )
-                    with gr.Row(elem_classes="swc-ack-row"):
-                        acknowledged = gr.Checkbox(label="我已核对最终稿内容与目标渠道", interactive=False)
+                    with gr.Column(elem_classes="swc-primary-slot", min_width=0):
+                        final = gr.Textbox(
+                            label="最终发送稿（可微调）", lines=5, max_lines=5, interactive=False, elem_id="swc-final",
+                        )
+                    with gr.Column(elem_classes="swc-context", min_width=0):
+                        with gr.Column(elem_classes="swc-rationale", min_width=0):
+                            gr.HTML("<span>修改依据</span>", elem_classes="swc-field-label")
+                            result = gr.HTML(_PLACEHOLDER, elem_id="swc-result")
+                        with gr.Row(elem_classes="swc-ack-row"):
+                            acknowledged = gr.Checkbox(label="我已核对最终稿内容与目标渠道", interactive=False)
                     with gr.Row(elem_classes="swc-actions"):
                         confirm = gr.Button("确认并锁定", variant="secondary", interactive=False, min_width=0)
                         send = gr.Button(
@@ -978,21 +1032,31 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                 ),
             )
 
-        def form(values: _Input, current: _State) -> tuple:
+        def original(current: _State) -> tuple:
+            visible = bool(current.annotated_html)
             return (
-                values.raw_text, values.purpose, values.audience_scope,
+                gr.update(visible=not visible),
+                gr.update(value=current.annotated_html, visible=visible),
+                gr.update(visible=visible),
+            )
+
+        def form(values: _Input, current: _State) -> tuple:
+            _, annotation, edit_button = original(current)
+            return (
+                gr.update(value=values.raw_text, visible=True), values.purpose, values.audience_scope,
                 values.authorization, values.target_group_alias,
                 *right(current, target_alias=values.target_group_alias),
+                annotation, edit_button,
             )
 
         def start_check(current: _State, *values) -> tuple:
             expected_revision = controller.start_check(current, *values)
-            return (*right(current), expected_revision)
+            return (*right(current), *original(current), expected_revision)
 
         def finish_check(current: _State, expected_revision: int | None) -> tuple:
             if not controller.finish_check(current, expected_revision):
-                return (gr.skip(),) * len(right_outputs)
-            return right(current)
+                return (gr.skip(),) * len(check_outputs)
+            return (*right(current), *original(current))
 
         def confirm_text(current: _State, text: str, alias: str | None, checked: bool) -> tuple:
             controller.confirm(current, text, alias, checked)
@@ -1020,7 +1084,11 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
 
         def reset(current: _State) -> tuple:
             controller.clear(current)
-            return right(current)
+            return (*right(current), *original(current))
+
+        def edit_original(current: _State) -> tuple:
+            controller.edit_original(current)
+            return (*right(current, update_text=False), *original(current))
 
         def withdraw(current: _State, checked: bool) -> tuple:
             if not checked:
@@ -1029,15 +1097,18 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
 
         form_inputs = [raw, purpose, audience, authorization, target]
         right_outputs = [header, result, final, acknowledged, confirm, send, delivery, check]
+        check_outputs = [*right_outputs, raw, annotated, edit_raw]
+        form_outputs = [*form_inputs, *right_outputs, annotated, edit_raw]
         load.click(lambda current, name: form(controller.load_example(current, name), current),
-                   [state, example], form_inputs + right_outputs, queue=False, **options)
+                   [state, example], form_outputs, queue=False, **options)
         clear.click(lambda current: form(controller.clear(current), current),
-                    state, form_inputs + right_outputs, queue=False, **options)
+                    state, form_outputs, queue=False, **options)
         check.click(
-            start_check, [state, *form_inputs], [*right_outputs, revision], queue=False, **options,
-        ).success(finish_check, [state, revision], right_outputs, **options)
+            start_check, [state, *form_inputs], [*check_outputs, revision], queue=False, **options,
+        ).success(finish_check, [state, revision], check_outputs, **options)
+        edit_raw.click(edit_original, state, check_outputs, queue=False, **options)
         for component in (raw, purpose, audience, authorization):
-            component.input(reset, state, right_outputs, queue=False, **options)
+            component.input(reset, state, check_outputs, queue=False, **options)
         edit_inputs = [state, final, target]
         final.input(user_edit, edit_inputs, right_outputs, queue=False, trigger_mode="always_last", **options)
         # Gradio also emits change for value updates. The controller compares the
