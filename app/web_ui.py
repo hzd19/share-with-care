@@ -5,6 +5,7 @@ from __future__ import annotations
 from bisect import insort
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from html import escape
 from operator import itemgetter
 import os
@@ -114,6 +115,33 @@ def _delivery_label(alias: str | None) -> str:
     return "复制确认稿" if alias == _MANUAL_COPY else "发送至飞书测试群"
 
 
+def _severity_class(risk: RiskItem) -> str:
+    return " swc-sev-high" if risk.severity is RiskSeverity.HIGH else ""
+
+
+def _risk_badge(index: int, risk: RiskItem) -> str:
+    return f'<sup class="swc-badge{_severity_class(risk)}">{index}</sup>'
+
+
+def _render_revised_diff(
+    raw_display: str, revised_display: str, numbered: list[tuple[int, int, int, RiskItem]]
+) -> str:
+    parts = []
+    has_marks = False
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, raw_display, revised_display, autojunk=False).get_opcodes():
+        text = escape(revised_display[j1:j2])
+        badges = ""
+        if tag in ("replace", "delete"):
+            badges = "".join(_risk_badge(index, risk) for index, start, end, risk in numbered
+                             if start < i2 and end > i1)
+        if badges:
+            has_marks = True
+            text = (f'<mark class="swc-diff-replace">{text}{badges}</mark>' if tag == "replace"
+                    else f'<span class="swc-diff-omitted">已省略{badges}</span>')
+        parts.append(text)
+    return "".join(parts) if has_marks else ""
+
+
 def _locate_risks(
     raw_text: str, risks: list[RiskItem]
 ) -> tuple[list[tuple[int, int, RiskItem]], list[RiskItem]]:
@@ -189,6 +217,7 @@ class _State:
     draft_id: str | None = None
     raw_text: str = ""
     annotated_html: str = ""
+    final_annotated_html: str = ""
     final_text: str = ""
     result_html: str = _PLACEHOLDER
     check_status: tuple[str, str] = ("待检查", "neutral")
@@ -282,45 +311,49 @@ class WebUIController:
     def _escape(self, value: str) -> str:
         return escape(self._safe_text(value))
 
-    def _risk_details(self, raw_text: str, risks: list[RiskItem]) -> tuple[str, str]:
-        def sev_cls(risk: RiskItem) -> str:
-            return " swc-sev-high" if risk.severity is RiskSeverity.HIGH else ""
-
-        def badge(index: int, risk: RiskItem) -> str:
-            return f'<sup class="swc-badge{sev_cls(risk)}">{index}</sup>'
-
+    def _risk_details(
+        self, raw_text: str, risks: list[RiskItem], revised_text: str | None,
+    ) -> tuple[str, str, str]:
         matched, unmatched = _locate_risks(raw_text, risks)
+        numbered = [(index, *span) for index, span in enumerate(matched, 1)]
         # Redact the whole source before slicing so highlights cannot split a credential.
         display_text = self._safe_text(raw_text, preserve_offsets=True)
         source = []
         reasons = []
         cursor = 0
-        for index, (start, end, risk) in enumerate(matched, 1):
+        for index, start, end, risk in numbered:
             source.append(escape(display_text[cursor:start]))
             source.append(
-                f'<mark class="swc-mark{sev_cls(risk)}">'
-                f"{escape(display_text[start:end])}{badge(index, risk)}</mark>"
+                f'<mark class="swc-mark{_severity_class(risk)}">'
+                f"{escape(display_text[start:end])}{_risk_badge(index, risk)}</mark>"
             )
-            reasons.append(f"<li>{badge(index, risk)} {self._escape(risk.reason)}</li>")
+            reasons.append(f"<li>{_risk_badge(index, risk)} {self._escape(risk.reason)}</li>")
             cursor = end
         source.append(escape(display_text[cursor:]))
         for index, risk in enumerate(unmatched, len(matched) + 1):
             span = f"{self._escape(risk.span_text)} · " if risk.span_text not in raw_text else ""
-            reasons.append(f"<li>{badge(index, risk)} {span}{self._escape(risk.reason)}</li>")
+            reasons.append(f"<li>{_risk_badge(index, risk)} {span}{self._escape(risk.reason)}</li>")
 
+        diff = ""
+        if numbered and revised_text is not None and revised_text != raw_text:
+            diff = _render_revised_diff(
+                display_text, self._safe_text(revised_text, preserve_offsets=True), numbered,
+            )
         return (
             "".join(source),
             f'<ol class="swc-reasons">{"".join(reasons)}</ol>',
+            diff,
         )
 
     def _result(
         self, raw_text: str, response: CheckResponse, passed: bool
-    ) -> tuple[tuple[str, str], str, str]:
+    ) -> tuple[tuple[str, str], str, str, str]:
         def items(values: Iterable[str]) -> str:
             return "".join(f"<li>{self._escape(value)}</li>" for value in values)
 
         status = response.status
         annotated_html = ""
+        diff = ""
         if status is CheckStatus.NEEDS_CLARIFICATION:
             title, tone = "需补充信息", "warn"
             details = f"<ul>{items(response.clarification_questions)}</ul>"
@@ -335,7 +368,9 @@ class WebUIController:
             risks = response.risks + (review.residual_risks if review and not passed else [])
             risks = [risk for risk in risks if risk.recommended_action is not ActionDecision.KEEP]
             if risks:
-                annotated_html, details = self._risk_details(raw_text, risks)
+                annotated_html, details, diff = self._risk_details(
+                    raw_text, risks, response.revised_text if passed else None,
+                )
             elif passed:
                 details = "<p>未发现需要修改的隐私风险。</p>"
             else:
@@ -345,7 +380,7 @@ class WebUIController:
             if response.kept_summary:
                 kept = " · ".join(self._escape(item) for item in response.kept_summary)
                 details += f'<p class="swc-kept"><span class="swc-kept-tag">保留</span> {kept}</p>'
-        return (title, tone), f'<div class="swc-result">{details}</div>', annotated_html
+        return (title, tone), f'<div class="swc-result">{details}</div>', annotated_html, diff
 
     def new_state(self) -> _State:
         return _State()
@@ -366,6 +401,10 @@ class WebUIController:
         with self._lock:
             self._invalidate_input(state)
             state.annotated_html = ""
+
+    def edit_final(self, state: _State) -> None:
+        with self._lock:
+            state.final_annotated_html = ""
 
     def _invalidate_input(self, state: _State) -> None:
         if state.checking:
@@ -404,6 +443,7 @@ class WebUIController:
         state.draft_id = None
         state.raw_text = ""
         state.annotated_html = ""
+        state.final_annotated_html = ""
         state.final_text = ""
         state.result_html = _PLACEHOLDER
         state.check_status = ("待检查", "neutral")
@@ -479,11 +519,11 @@ class WebUIController:
                 and response.review.passed
                 and bool(final_text.strip())
             )
-            status, result_html, annotated_html = self._result(raw_text, response, passed)
+            status, result_html, annotated_html, diff = self._result(raw_text, response, passed)
         except Exception:
             response = CheckResponse(status=CheckStatus.BLOCKED_ERROR)
             passed = False
-            status, result_html, annotated_html = self._result(raw_text, response, passed)
+            status, result_html, annotated_html, diff = self._result(raw_text, response, passed)
 
         audit_entry = None
         with self._lock:
@@ -496,10 +536,11 @@ class WebUIController:
                         state.final_text = final_text
                 except Exception:
                     response = CheckResponse(status=CheckStatus.BLOCKED_ERROR)
-                    status, result_html, annotated_html = self._result(raw_text, response, False)
+                    status, result_html, annotated_html, diff = self._result(raw_text, response, False)
                 state.check_status = status
                 state.result_html = result_html
                 state.annotated_html = annotated_html
+                state.final_annotated_html = diff
                 state.pending_check = None
                 state.token_used_or_revoked = False
                 state.delivery_html = (
@@ -710,11 +751,12 @@ _CSS = """
 #swc-examples > button { flex: 0 0 auto !important; width: auto !important; padding: 0 14px; }
 
 #swc-workspace {
-    gap: 18px; flex-wrap: nowrap; align-items: stretch;
+    gap: 10px; flex-wrap: nowrap; align-items: stretch;
     --layout-gap: 14px;
     --form-gap-width: 0px;
 }
 #swc-workspace > .swc-card {
+    position: relative; z-index: 1;
     height: clamp(640px, calc(100dvh - 86px), 880px); box-sizing: border-box; padding: 20px; gap: 14px;
     display: flex; flex-direction: column; min-width: 0 !important;
     background: var(--swc-surface); border: 1px solid var(--swc-border); border-radius: 14px;
@@ -733,8 +775,8 @@ _CSS = """
 #swc-workspace :is(#swc-raw, #swc-final):not(.hidden),
 #swc-workspace :is(#swc-raw, #swc-final) > label,
 #swc-workspace :is(#swc-raw, #swc-final) .input-container,
-#swc-workspace #swc-raw-annotated .html-container,
-#swc-workspace #swc-raw-annotated .html-container > div {
+#swc-workspace :is(#swc-raw-annotated, #swc-final-annotated) .html-container,
+#swc-workspace :is(#swc-raw-annotated, #swc-final-annotated) .html-container > div {
     flex: 1 1 0; display: flex; flex-direction: column;
     min-height: 0 !important; height: auto !important;
 }
@@ -744,13 +786,42 @@ _CSS = """
 }
 #swc-workspace :is(#swc-raw, #swc-final, .swc-metadata .block) { overflow: visible; }
 #swc-workspace .swc-header-slot { height: 28px; flex: 0 0 28px; align-items: center; flex-wrap: nowrap; }
-#swc-edit-raw {
+#swc-workspace .swc-final-header { gap: 6px; }
+#swc-workspace .swc-status-slot { flex: 0 0 auto; width: max-content; }
+#swc-workspace .swc-final-header h2 { overflow: hidden; text-overflow: ellipsis; }
+:is(#swc-edit-raw, #swc-edit-final) {
     flex: 0 0 auto; height: 26px; min-height: 0; padding: 0 10px;
     border: 1px solid var(--swc-border); border-radius: 999px;
     background: #eef2ee; color: var(--swc-muted); box-shadow: none;
     font-size: 12.5px; white-space: nowrap;
 }
-#swc-edit-raw:hover { background: #e4ebe5; }
+:is(#swc-edit-raw, #swc-edit-final):hover { background: #e4ebe5; }
+#swc-transfer-slot {
+    position: relative; z-index: 30;
+    flex: 0 0 36px !important; width: 36px !important;
+    display: flex; flex-direction: row; justify-content: center; align-items: flex-start;
+    padding-top: 152px; overflow: visible !important;
+}
+#swc-recheck-final {
+    width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 0;
+    border-radius: 50%; background: var(--swc-surface); border: 1px solid var(--swc-control-border);
+    color: var(--swc-ink); font-size: 16px; line-height: 1; position: relative; overflow: visible;
+}
+#swc-recheck-final:enabled:is(:hover, :focus-visible) {
+    border-color: var(--swc-teal); color: var(--swc-teal); background: #ebf5ee;
+}
+#swc-recheck-final:disabled {
+    opacity: 1; cursor: not-allowed; background: #f2f4f2; border-color: #e2e8e3; color: #a3b1b8;
+}
+#swc-recheck-final::after {
+    content: "将最终稿覆盖至左侧原文并重新检查";
+    position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+    background: #172b36; color: #ffffff; font-size: 12px; padding: 5px 10px;
+    border-radius: 6px; white-space: nowrap; pointer-events: none; opacity: 0; z-index: 40;
+    box-shadow: 0 4px 12px rgba(23, 43, 54, .16);
+}
+#swc-recheck-final:disabled::after { content: "生成最终稿后可覆盖至左侧重检"; }
+#swc-recheck-final:is(:hover, :focus-visible)::after { opacity: 1; }
 .swc-header {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     height: 28px;
@@ -798,9 +869,9 @@ _CSS = """
     flex: 1 1 0; height: 100% !important; min-height: 0 !important; max-height: none !important;
     padding: 10px 12px; font-size: 14px; line-height: 1.6;
 }
-#swc-workspace #swc-raw-annotated { overflow: hidden; }
-#swc-workspace #swc-raw-annotated .html-container { height: 100% !important; }
-#swc-workspace #swc-raw-annotated .html-container > div { gap: 6px; }
+#swc-workspace :is(#swc-raw-annotated, #swc-final-annotated) { overflow: hidden; }
+#swc-workspace :is(#swc-raw-annotated, #swc-final-annotated) .html-container { height: 100% !important; }
+#swc-workspace :is(#swc-raw-annotated, #swc-final-annotated) .html-container > div { gap: 6px; }
 .swc-annotated-surface { overflow: hidden auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 #swc-workspace :is(.swc-purpose textarea, .swc-purpose input, .swc-metadata .wrap:has(> .wrap-inner)),
 #swc-example .wrap:has(> .wrap-inner),
@@ -861,6 +932,12 @@ _CSS = """
 }
 .swc-badge.swc-sev-high { background: #c53b2d; }
 .swc-mark .swc-badge { margin-inline-start: .2em; }
+.swc-diff-replace { background: #e5f4ed; color: #0f513f; border-radius: 4px; padding: 0 2px; }
+.swc-diff-omitted {
+    display: inline-block; background: #f3f5f3; border: 1px dashed #d0d8d2; color: #687a82;
+    border-radius: 999px; padding: 0 6px; font-size: .88em; white-space: nowrap;
+}
+:is(.swc-diff-replace, .swc-diff-omitted) .swc-badge { margin-inline-start: .2em; }
 .swc-reasons { list-style: none; padding: 0; margin: 0; }
 .swc-reasons .swc-badge { vertical-align: baseline; }
 .swc-kept { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -893,6 +970,7 @@ _CSS = """
 .swc-footer p { margin: 0; color: var(--swc-muted); overflow-wrap: anywhere; }
 @media (max-width: 1023px) {
     #swc-workspace { flex-direction: column; }
+    #swc-transfer-slot { padding-top: 0; width: 100% !important; align-items: center; }
 }
 @media (max-width: 680px) {
     #swc-shell { padding-inline: 10px; }
@@ -923,8 +1001,19 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
     def status_header(current: _State) -> str:
         title, tone = current.check_status
         return (
-            '<div class="swc-header"><h2>建议修改与确认发送</h2>'
+            '<div class="swc-header">'
             f'<span class="swc-pill swc-{tone}" role="status">{escape(title)}</span></div>'
+        )
+
+    def annotated_box(elem_id: str, label: str) -> gr.HTML:
+        label_id = f"{elem_id}-label"
+        return gr.HTML(
+            "", label=label, elem_id=elem_id, visible=False, apply_default_css=False,
+            html_template=(
+                f'<span id="{label_id}" class="swc-field-label">${{label}}</span>'
+                f'<div class="swc-annotated-surface" role="region" aria-labelledby="{label_id}" '
+                'tabindex="0">${value}</div>'
+            ),
         )
 
     with _Workspace(title="分享有界", analytics_enabled=False) as demo:
@@ -955,15 +1044,7 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                         )
                     with gr.Column(elem_classes="swc-primary-slot", min_width=0):
                         raw = gr.Textbox(label="待分享原文", lines=5, max_lines=5, elem_id="swc-raw")
-                        annotated = gr.HTML(
-                            "", label=_ANNOTATED_LABEL, elem_id="swc-raw-annotated",
-                            visible=False, apply_default_css=False,
-                            html_template=(
-                                '<span id="swc-annotated-label" class="swc-field-label">${label}</span>'
-                                '<div class="swc-annotated-surface" role="region" '
-                                'aria-labelledby="swc-annotated-label" tabindex="0">${value}</div>'
-                            ),
-                        )
+                        annotated = annotated_box("swc-raw-annotated", _ANNOTATED_LABEL)
                     with gr.Column(elem_classes=["swc-context", "swc-metadata"], min_width=0):
                         purpose = gr.Textbox(
                             label="分享目的", lines=1, max_lines=1, min_width=0, elem_classes="swc-purpose",
@@ -991,12 +1072,26 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                         "<p>本机 Ollama 推理 · 仅用户确认后的最终稿可复制或发送</p>",
                         elem_classes="swc-footer",
                     )
+                with gr.Column(elem_id="swc-transfer-slot", scale=0, min_width=36):
+                    recheck_final = gr.Button(
+                        "←", variant="secondary", interactive=False,
+                        elem_id="swc-recheck-final", min_width=34, scale=0,
+                    )
                 with gr.Column(scale=1, elem_classes="swc-card"):
-                    header = gr.HTML(status_header(controller.new_state()), elem_classes="swc-header-slot")
+                    with gr.Row(elem_classes=["swc-header-slot", "swc-final-header"]):
+                        gr.HTML('<div class="swc-header"><h2>建议修改与确认发送</h2></div>', min_width=0)
+                        edit_final = gr.Button(
+                            "微调终稿", variant="secondary", visible=False,
+                            elem_id="swc-edit-final", min_width=0, scale=0,
+                        )
+                        header = gr.HTML(
+                            status_header(controller.new_state()), elem_classes="swc-status-slot", min_width=0,
+                        )
                     with gr.Column(elem_classes="swc-primary-slot", min_width=0):
                         final = gr.Textbox(
                             label="最终发送稿（可微调）", lines=5, max_lines=5, interactive=False, elem_id="swc-final",
                         )
+                        final_annotated = annotated_box("swc-final-annotated", "最终发送稿（已标出改动）")
                     with gr.Column(elem_classes="swc-context", min_width=0):
                         with gr.Column(elem_classes="swc-rationale", min_width=0):
                             gr.HTML("<span>修改依据</span>", elem_classes="swc-field-label")
@@ -1011,16 +1106,30 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                         )
                     delivery = gr.HTML(_DEFAULT_RECEIPT, elem_id="swc-receipt", elem_classes="swc-footer")
 
-        def right(
-            current: _State, *, update_text: bool = True, target_alias: str | None = None
-        ) -> tuple:
+        def recheck_interactivity(current: _State, draft_text: str | None = None) -> dict:
+            text = current.final_text if draft_text is None else draft_text
+            return gr.update(interactive=bool(text.strip()) and not current.checking)
+
+        def draft_editor(current: _State, *, update_text: bool = True) -> dict:
             editable = current.draft_id is not None and not current.sending
+            props = {"interactive": editable, "visible": not current.final_annotated_html}
+            if update_text:
+                props["value"] = current.final_text
+            return gr.update(**props)
+
+        def revised_preview(current: _State) -> tuple:
+            visible = bool(current.final_annotated_html)
+            return gr.update(value=current.final_annotated_html, visible=visible), gr.update(visible=visible)
+
+        def right(
+            current: _State, *, update_text: bool = True, target_alias: str | None = None,
+            draft_text: str | None = None,
+        ) -> tuple:
             can_send = current.can_send
             return (
                 status_header(current),
                 current.result_html,
-                gr.update(value=current.final_text, interactive=editable)
-                if update_text else gr.update(interactive=editable),
+                draft_editor(current, update_text=update_text),
                 gr.update(value=current.user_acknowledged, interactive=current.can_confirm),
                 gr.update(interactive=current.can_confirm),
                 gr.update(interactive=can_send, value=_delivery_label(target_alias))
@@ -1030,6 +1139,7 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                     interactive=not current.checking,
                     value="检查中…" if current.checking else "开始隐私检查",
                 ),
+                recheck_interactivity(current, draft_text),
             )
 
         def original(current: _State) -> tuple:
@@ -1046,29 +1156,37 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
                 gr.update(value=values.raw_text, visible=True), values.purpose, values.audience_scope,
                 values.authorization, values.target_group_alias,
                 *right(current, target_alias=values.target_group_alias),
-                annotation, edit_button,
+                annotation, edit_button, *revised_preview(current),
             )
 
         def start_check(current: _State, *values) -> tuple:
             expected_revision = controller.start_check(current, *values)
-            return (*right(current), *original(current), expected_revision)
+            return (*right(current), *original(current), *revised_preview(current), expected_revision)
+
+        def on_recheck_start(current: _State, text: str, *context) -> tuple:
+            if not text.strip():
+                # An empty click must not chain into another check's revision.
+                return (gr.skip(), None, *((gr.skip(),) * (len(recheck_outputs) - 2)))
+            expected_revision = controller.start_check(current, text, *context)
+            _, annotation, edit_button = original(current)
+            *controls, recheck_button = right(current)
+            return (
+                current, expected_revision, gr.update(value=text, visible=True),
+                annotation, edit_button, recheck_button, *controls, *revised_preview(current),
+            )
 
         def finish_check(current: _State, expected_revision: int | None) -> tuple:
             if not controller.finish_check(current, expected_revision):
                 return (gr.skip(),) * len(check_outputs)
-            return (*right(current), *original(current))
+            return (*right(current), *original(current), *revised_preview(current))
 
         def confirm_text(current: _State, text: str, alias: str | None, checked: bool) -> tuple:
             controller.confirm(current, text, alias, checked)
-            return right(current, update_text=False)
+            return right(current, update_text=False, draft_text=text)
 
         def send_text(current: _State, text: str, alias: str | None) -> Iterator[tuple]:
             for payload in controller.send_updates(current, text, alias):
-                yield (*right(current, update_text=False), payload)
-
-        def invalidate(current: _State) -> tuple:
-            controller.invalidate(current)
-            return right(current, update_text=False)
+                yield (*right(current, update_text=False, draft_text=text), payload)
 
         def apply_edit(
             current: _State, text: str, alias: str | None, *, invalidate_unlocked: bool = False
@@ -1076,29 +1194,37 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
             if controller.invalidate_if_changed(
                 current, text, alias, invalidate_unlocked=invalidate_unlocked
             ):
-                return right(current, update_text=False, target_alias=alias)
-            return (gr.skip(),) * len(right_outputs)
+                return right(current, update_text=False, target_alias=alias, draft_text=text)
+            return (*((gr.skip(),) * (len(right_outputs) - 1)), recheck_interactivity(current, text))
 
         def user_edit(current: _State, text: str, alias: str | None) -> tuple:
             return apply_edit(current, text, alias, invalidate_unlocked=True)
 
         def reset(current: _State) -> tuple:
             controller.clear(current)
-            return (*right(current), *original(current))
+            return (*right(current), *original(current), *revised_preview(current))
 
-        def edit_original(current: _State) -> tuple:
+        def edit_original(current: _State, text: str) -> tuple:
             controller.edit_original(current)
-            return (*right(current, update_text=False), *original(current))
+            return (*right(current, update_text=False, draft_text=text), *original(current), *revised_preview(current))
 
-        def withdraw(current: _State, checked: bool) -> tuple:
+        def edit_revised(current: _State) -> tuple:
+            controller.edit_final(current)
+            return (draft_editor(current, update_text=False), *revised_preview(current))
+
+        def withdraw(current: _State, checked: bool, text: str) -> tuple:
             if not checked:
-                return invalidate(current)
+                controller.invalidate(current)
+                return right(current, update_text=False, draft_text=text)
             return (gr.skip(),) * len(right_outputs)
 
         form_inputs = [raw, purpose, audience, authorization, target]
-        right_outputs = [header, result, final, acknowledged, confirm, send, delivery, check]
-        check_outputs = [*right_outputs, raw, annotated, edit_raw]
-        form_outputs = [*form_inputs, *right_outputs, annotated, edit_raw]
+        right_outputs = [header, result, final, acknowledged, confirm, send, delivery, check, recheck_final]
+        preview_outputs = [final_annotated, edit_final]
+        check_outputs = [*right_outputs, raw, annotated, edit_raw, *preview_outputs]
+        form_outputs = [*form_inputs, *right_outputs, annotated, edit_raw, *preview_outputs]
+        recheck_outputs = [state, revision, raw, annotated, edit_raw, recheck_final,
+                           *right_outputs[:-1], *preview_outputs]
         load.click(lambda current, name: form(controller.load_example(current, name), current),
                    [state, example], form_outputs, queue=False, **options)
         clear.click(lambda current: form(controller.clear(current), current),
@@ -1106,7 +1232,12 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
         check.click(
             start_check, [state, *form_inputs], [*check_outputs, revision], queue=False, **options,
         ).success(finish_check, [state, revision], check_outputs, **options)
-        edit_raw.click(edit_original, state, check_outputs, queue=False, **options)
+        recheck_final.click(
+            on_recheck_start, [state, final, purpose, audience, authorization, target],
+            recheck_outputs, queue=False, **options,
+        ).success(finish_check, [state, revision], check_outputs, **options)
+        edit_raw.click(edit_original, [state, final], check_outputs, queue=False, **options)
+        edit_final.click(edit_revised, state, [final, *preview_outputs], queue=False, **options)
         for component in (raw, purpose, audience, authorization):
             component.input(reset, state, check_outputs, queue=False, **options)
         edit_inputs = [state, final, target]
@@ -1115,7 +1246,7 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
         # incoming values with the confirmed snapshot before revoking a token.
         final.change(apply_edit, edit_inputs, right_outputs, queue=False, **options)
         target.input(user_edit, edit_inputs, right_outputs, queue=False, trigger_mode="always_last", **options)
-        acknowledged.input(withdraw, [state, acknowledged], right_outputs, queue=False, **options)
+        acknowledged.input(withdraw, [state, acknowledged, final], right_outputs, queue=False, **options)
         confirm.click(confirm_text, [state, final, target, acknowledged], right_outputs, queue=False, **options)
         send.click(send_text, [state, final, target], [*right_outputs, copy_payload], **options).success(
             None, copy_payload, js=_COPY_TO_CLIPBOARD, queue=False, **options,
