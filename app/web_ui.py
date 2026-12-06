@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from bisect import insort
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from html import escape
+from operator import itemgetter
 import os
 from pathlib import Path
 import re
@@ -23,6 +25,7 @@ from core.confirmation import ConfirmationError, ConfirmationManager
 from core.llm_client import OllamaPrivacyClient, load_ollama_config_from_env
 from core.privacy_engine import PrivacyEngine
 from core.schemas import (
+    ActionDecision,
     AudienceScope,
     AuditLogEntry,
     AuthorizationStatus,
@@ -32,6 +35,8 @@ from core.schemas import (
     CheckStatus,
     ConfirmRequest,
     ConfirmToken,
+    RiskItem,
+    RiskSeverity,
     SendRequest,
     SendStatus,
     ShareContext,
@@ -108,6 +113,48 @@ def _delivery_label(alias: str | None) -> str:
     return "复制确认稿" if alias == _MANUAL_COPY else "发送至飞书测试群"
 
 
+def _locate_risks(
+    raw_text: str, risks: list[RiskItem]
+) -> tuple[list[tuple[int, int, RiskItem]], list[RiskItem]]:
+    positioned = []
+    search = []
+    for risk in risks:
+        start, end = risk.start_idx, risk.end_idx
+        if start is not None and end is not None and 0 <= start < end <= len(raw_text) and (
+            raw_text[start:end] == risk.span_text
+        ):
+            positioned.append((start, end, risk))
+        else:
+            search.append(risk)
+
+    # Explicit offsets take precedence over guesses for repeated text.
+    matched = []
+    unmatched = []
+    for start, end, risk in sorted(positioned, key=itemgetter(0)):
+        if matched and start < matched[-1][1]:
+            unmatched.append(risk)
+        else:
+            matched.append((start, end, risk))
+
+    for risk in search:
+        span = risk.span_text
+        if not span:
+            unmatched.append(risk)
+            continue
+        start = raw_text.find(span)
+        for used_start, used_end, _ in matched:
+            if start == -1 or start + len(span) <= used_start:
+                break
+            if start < used_end:
+                start = raw_text.find(span, used_end)
+        if start == -1:
+            unmatched.append(risk)
+        else:
+            insort(matched, (start, start + len(span), risk), key=itemgetter(0))
+
+    return matched, unmatched
+
+
 _EXAMPLES = {
     "活动集合登记": _Input(
         "各位志愿者同学好，本周六09:00在图书馆东门广场集合，09:20准时入场布置，"
@@ -139,6 +186,7 @@ class _State:
     # Gradio keeps this object server-side, separately for each browser session.
     revision: int = 0
     draft_id: str | None = None
+    raw_text: str = ""
     final_text: str = ""
     result_html: str = _PLACEHOLDER
     check_status: tuple[str, str] = ("待检查", "neutral")
@@ -220,16 +268,50 @@ class WebUIController:
             metadata={"event": "duplicate_blocked" if duplicate else "send"},
         ))
 
-    def _safe_text(self, value: str) -> str:
-        value = _WEBHOOK_URL.sub("［已隐藏］", value)
+    def _safe_text(self, value: str, *, preserve_offsets: bool = False) -> str:
+        def redact(text: str) -> str:
+            return "█" * len(text) if preserve_offsets else "［已隐藏］"
+
+        value = _WEBHOOK_URL.sub(lambda match: redact(match[0]), value)
         for secret in self._private_values:
-            value = value.replace(secret, "［已隐藏］")
+            value = value.replace(secret, redact(secret))
         return value
 
     def _escape(self, value: str) -> str:
         return escape(self._safe_text(value))
 
-    def _result(self, response: CheckResponse, passed: bool) -> tuple[tuple[str, str], str]:
+    def _risk_details(self, raw_text: str, risks: list[RiskItem]) -> str:
+        def sev_cls(risk: RiskItem) -> str:
+            return " swc-sev-high" if risk.severity is RiskSeverity.HIGH else ""
+
+        def badge(index: int, risk: RiskItem) -> str:
+            return f'<sup class="swc-badge{sev_cls(risk)}">{index}</sup>'
+
+        matched, unmatched = _locate_risks(raw_text, risks)
+        # Redact the whole source before slicing so highlights cannot split a credential.
+        display_text = self._safe_text(raw_text, preserve_offsets=True)
+        source = []
+        reasons = []
+        cursor = 0
+        for index, (start, end, risk) in enumerate(matched, 1):
+            source.append(escape(display_text[cursor:start]))
+            source.append(
+                f'<mark class="swc-mark{sev_cls(risk)}">'
+                f"{escape(display_text[start:end])}{badge(index, risk)}</mark>"
+            )
+            reasons.append(f"<li>{badge(index, risk)} {self._escape(risk.reason)}</li>")
+            cursor = end
+        source.append(escape(display_text[cursor:]))
+        for index, risk in enumerate(unmatched, len(matched) + 1):
+            span = f"{self._escape(risk.span_text)} · " if risk.span_text not in raw_text else ""
+            reasons.append(f"<li>{badge(index, risk)} {span}{self._escape(risk.reason)}</li>")
+
+        return (
+            f'<div class="swc-source">{"".join(source)}</div><hr class="swc-divider">'
+            f'<ol class="swc-reasons">{"".join(reasons)}</ol>'
+        )
+
+    def _result(self, raw_text: str, response: CheckResponse, passed: bool) -> tuple[tuple[str, str], str]:
         def items(values: Iterable[str]) -> str:
             return "".join(f"<li>{self._escape(value)}</li>" for value in values)
 
@@ -244,23 +326,20 @@ class WebUIController:
             title, tone = ("可直接分享", "ok") if status is CheckStatus.PASS_READY else ("建议修改", "warn")
             if not passed:
                 title, tone = "复查未通过", "error"
-            details = ""
-            for label, tags in (("保留", response.kept_summary), ("省略", response.omitted_summary)):
-                if tags:
-                    chips = "".join(f"<span>{self._escape(tag)}</span>" for tag in tags)
-                    details += f'<div class="swc-tags"><b>{escape(label)}</b>{chips}</div>'
             review = response.review
             risks = response.risks + (review.residual_risks if review and not passed else [])
+            risks = [risk for risk in risks if risk.recommended_action is not ActionDecision.KEEP]
             if risks:
-                details += "<ul>" + "".join(
-                    f'<li><span class="swc-risk-span">{self._escape(risk.span_text)}</span> '
-                    f'{self._escape(risk.reason)}</li>'
-                    for risk in risks
-                ) + "</ul>"
+                details = self._risk_details(raw_text, risks)
+            elif passed:
+                details = "<p>未发现需要修改的隐私风险。</p>"
+            else:
+                details = "<p>请修改原文后重新检查。</p>"
             if review and review.info_loss_warnings:
                 details += f'<ul class="swc-review">{items(review.info_loss_warnings)}</ul>'
-            if not details:
-                details = "<p>请核对下方最终发送稿。</p>" if passed else "<p>请修改原文后重新检查。</p>"
+            if response.kept_summary:
+                kept = " · ".join(self._escape(item) for item in response.kept_summary)
+                details += f'<p class="swc-kept"><span class="swc-kept-tag">保留</span> {kept}</p>'
         return (title, tone), f'<div class="swc-result">{details}</div>'
 
     def new_state(self) -> _State:
@@ -313,6 +392,7 @@ class WebUIController:
         self._invalidate(state)
         state.revision += 1
         state.draft_id = None
+        state.raw_text = ""
         state.final_text = ""
         state.result_html = _PLACEHOLDER
         state.check_status = ("待检查", "neutral")
@@ -345,6 +425,7 @@ class WebUIController:
     ) -> int:
         with self._lock:
             self._reset(state)
+            state.raw_text = raw_text
             state.pending_check = _Input(
                 raw_text, purpose, audience_scope, authorization,
                 target_group_alias if target_group_alias in self.group_aliases else None,
@@ -359,13 +440,14 @@ class WebUIController:
             snapshot = state.pending_check
             if state.revision != expected_revision or snapshot is None:
                 return False
+            raw_text = state.raw_text
 
         started = perf_counter()
         try:
-            if snapshot.raw_text.strip():
+            if raw_text.strip():
                 response = self.engine.check(
                     CheckRequest(
-                        raw_text=snapshot.raw_text,
+                        raw_text=raw_text,
                         context=ShareContext(
                             purpose=snapshot.purpose,
                             audience_scope=snapshot.audience_scope,
@@ -379,29 +461,31 @@ class WebUIController:
                     status=CheckStatus.NEEDS_CLARIFICATION,
                     clarification_questions=["请输入待分享原文。"],
                 )
+            final_text = self._safe_text(response.revised_text or "")
+            passed = (
+                response.status in (CheckStatus.PASS_READY, CheckStatus.REVISION_SUGGESTED)
+                and response.review is not None
+                and response.review.passed
+                and bool(final_text.strip())
+            )
+            status, result_html = self._result(raw_text, response, passed)
         except Exception:
             response = CheckResponse(status=CheckStatus.BLOCKED_ERROR)
+            passed = False
+            status, result_html = self._result(raw_text, response, passed)
 
         audit_entry = None
         with self._lock:
             applied = state.revision == expected_revision and state.checking
             if applied:
                 try:
-                    final_text = self._safe_text(response.revised_text or "")
-                    passed = (
-                        response.status in (CheckStatus.PASS_READY, CheckStatus.REVISION_SUGGESTED)
-                        and response.review is not None
-                        and response.review.passed
-                        and bool(final_text.strip())
-                    )
-                    status, result_html = self._result(response, passed)
                     if passed:
                         self.confirmation_manager.register_draft(response, checked_scope=snapshot.audience_scope)
                         state.draft_id = response.draft_id
                         state.final_text = final_text
                 except Exception:
                     response = CheckResponse(status=CheckStatus.BLOCKED_ERROR)
-                    status, result_html = self._result(response, False)
+                    status, result_html = self._result(raw_text, response, False)
                 state.check_status = status
                 state.result_html = result_html
                 state.pending_check = None
@@ -729,8 +813,21 @@ _CSS = """
 .swc-result li + li { margin-top: 5px; }
 .swc-review, .swc-receipt.swc-warn { color: #7a4b15; }
 .swc-receipt.swc-ok { color: #125444; }
-.swc-tags { display: flex; gap: 5px; flex-wrap: wrap; align-items: baseline; margin-bottom: 6px; }
-.swc-tags span, .swc-risk-span { background: #e9eeea; border-radius: 6px; padding: 1px 6px; }
+.swc-source { white-space: pre-wrap; }
+.swc-mark { background: #fde9cf; color: #7a4b15; border-radius: 4px; padding: 0 2px; }
+.swc-mark.swc-sev-high { background: #fdecec; color: #8f2d24; }
+.swc-badge {
+    display: inline-grid; place-items: center; min-width: 1.4em; height: 1.4em; padding-inline: .2em;
+    border-radius: 50%; background: #b56c30; color: #fff;
+    font-size: .75em; font-weight: 700; line-height: 1; box-sizing: border-box;
+}
+.swc-badge.swc-sev-high { background: #c53b2d; }
+.swc-mark .swc-badge { margin-inline-start: .2em; }
+.swc-divider { border: 0; border-top: 1px solid #e2e8e3; margin: 8px 0; }
+.swc-reasons { list-style: none; padding: 0; margin: 0; }
+.swc-reasons .swc-badge { vertical-align: baseline; }
+.swc-kept { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.swc-kept-tag { color: var(--swc-muted); font-weight: 600; }
 .swc-skeleton-bar, .swc-skeleton-lines span {
     display: block; border-radius: 999px;
     background: linear-gradient(100deg, #e8ede8 25%, #f2f5f1 50%, #e8ede8 75%);

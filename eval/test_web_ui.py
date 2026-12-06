@@ -16,6 +16,7 @@ from core.audit_logger import AuditLogger
 from core.confirmation import ConfirmationError, ConfirmationManager
 from core.privacy_engine import PrivacyEngine
 from core.schemas import (
+    ActionDecision,
     AudienceScope,
     AuditLogEntry,
     AuthorizationStatus,
@@ -55,9 +56,9 @@ def controller(monkeypatch):
     return WebUIController(engine, manager, sender, private_values=(WEBHOOK, SECRET))
 
 
-def check(controller, state, alias="public"):
+def check(controller, state, alias="public", *, raw_text=FINAL):
     controller.check(
-        state, FINAL, "通知交接安排", AudienceScope.PUBLIC_GROUP,
+        state, raw_text, "通知交接安排", AudienceScope.PUBLIC_GROUP,
         AuthorizationStatus.UNAUTHORIZED, alias,
     )
 
@@ -81,7 +82,7 @@ def test_example_populates_text_and_context(controller, name, scope, authorizati
     assert (example.audience_scope, example.authorization, example.target_group_alias) == (
         scope, authorization, alias
     )
-    assert not state.final_text and not state.can_confirm and not state.can_send
+    assert not state.raw_text and not state.final_text and not state.can_confirm and not state.can_send
     with pytest.raises(ConfirmationError, match="revoked"):
         controller.confirmation_manager.consume_for_send(
             SendRequest(token_id=old_token.token_id, final_text=FINAL, target_group_alias="public")
@@ -165,7 +166,7 @@ def test_two_step_check_renders_skeleton_then_restores_controls(controller, chec
     header, skeleton, draft, ack, confirm, send, receipt, button, revision = invoke(
         start, FINAL, "通知交接安排", AudienceScope.PUBLIC_GROUP, AuthorizationStatus.UNAUTHORIZED, "public",
     )
-    assert revision == state.revision == 1 and state.checking
+    assert revision == state.revision == 1 and state.checking and state.raw_text == FINAL
     assert 'swc-pill swc-loading' in header and header.count("检查中…") == 1
     assert "swc-skeleton-bar" in skeleton and skeleton.count("<span></span>") == 3
     assert "正在本机模型分析风险并生成建议稿…" in skeleton
@@ -248,7 +249,7 @@ def test_stale_check_skips_every_output(controller, check_events, action, while_
     assert all(value in (gr.skip(), gr.update(props=gr.skip())) for value in skipped)
     assert controller.engine.check.call_count == int(while_running)
     assert state.revision == revision + 1 and state.check_status[0] == "待检查"
-    assert not state.checking and not state.can_confirm and not state.final_text
+    assert not state.checking and not state.can_confirm and not state.raw_text and not state.final_text
 
 
 @pytest.mark.parametrize("status", [SendStatus.SENT, SendStatus.UNKNOWN])
@@ -365,19 +366,108 @@ def test_result_escapes_model_fields_and_redacts_credentials(controller):
     state = controller.new_state()
     markup = '<img src=x onerror="alert(1)">'
     response = controller.engine.check.return_value
-    response.risks = [RiskItem(span_text=markup, reason=f"{WEBHOOK} {SECRET}")]
+    response.risks = [
+        RiskItem(span_text=markup, reason=f"{WEBHOOK} {SECRET}"),
+        RiskItem(span_text="private-key", reason="Webhook 凭据"),
+        RiskItem(span_text="signing", reason="签名密钥"),
+    ]
     response.kept_summary = [markup]
     response.omitted_summary = [markup]
     response.review.info_loss_warnings = [markup]
     response.revised_text = f"{FINAL} {WEBHOOK} {SECRET} {UNCONFIGURED_WEBHOOK}"
 
-    check(controller, state)
+    check(controller, state, raw_text=f"{markup} {WEBHOOK} {SECRET} {UNCONFIGURED_WEBHOOK}")
 
-    assert state.result_html.count(escape(markup)) == 4
-    for forbidden in (markup, WEBHOOK, SECRET):
+    assert state.result_html.count(escape(markup)) == 3
+    assert f'<mark class="swc-mark">{escape(markup)}<sup class="swc-badge">1</sup></mark>' in state.result_html
+    for forbidden in (markup, WEBHOOK, SECRET, UNCONFIGURED_WEBHOOK, "private-key", "signing", "another-key"):
         assert forbidden not in state.result_html
     for forbidden in (WEBHOOK, SECRET, UNCONFIGURED_WEBHOOK):
         assert forbidden not in state.final_text
+
+
+def test_inline_risks_follow_source_order_without_repeating_spans(controller):
+    state = controller.new_state()
+    controller.audit_logger = Mock(spec=AuditLogger)
+    span = "备用电话"
+    raw_text = f"<原文> {span}\n宿舍号 & {span}"
+    second_start = raw_text.rindex(span)
+    response = controller.engine.check.return_value
+    response.risks = [
+        RiskItem(span_text=span, start_idx=second_start, end_idx=second_start + len(span),
+                 reason="第二处理由"),
+        RiskItem(span_text="稿外<片段>", reason="无法<定位>"),
+        RiskItem(span_text=span, start_idx=0, end_idx=len(span), reason="第一处理由"),
+        RiskItem(span_text="宿舍号", reason="无需公开"),
+        RiskItem(span_text="原文", recommended_action=ActionDecision.KEEP, reason="保留意见"),
+    ]
+    response.kept_summary = ["日期", "<集合地点>"]
+    response.omitted_summary = ["重复摘要"]
+
+    check(controller, state, raw_text=raw_text)
+
+    assert state.raw_text == raw_text
+    source, details = state.result_html.split('<hr class="swc-divider">')
+    assert source == (
+        '<div class="swc-result"><div class="swc-source">&lt;原文&gt; '
+        '<mark class="swc-mark">备用电话<sup class="swc-badge">1</sup></mark>\n'
+        '<mark class="swc-mark">宿舍号<sup class="swc-badge">2</sup></mark> &amp; '
+        '<mark class="swc-mark">备用电话<sup class="swc-badge">3</sup></mark></div>'
+    )
+    assert details == (
+        '<ol class="swc-reasons">'
+        '<li><sup class="swc-badge">1</sup> 第一处理由</li>'
+        '<li><sup class="swc-badge">2</sup> 无需公开</li>'
+        '<li><sup class="swc-badge">3</sup> 第二处理由</li>'
+        '<li><sup class="swc-badge">4</sup> 稿外&lt;片段&gt; · 无法&lt;定位&gt;</li></ol>'
+        '<p class="swc-kept"><span class="swc-kept-tag">保留</span> 日期 · &lt;集合地点&gt;</p></div>'
+    )
+    audit = controller.audit_logger.log.call_args.args[0].model_dump_json()
+    assert all(text not in audit for text in ("<原文>", span, "宿舍号", "稿外<片段>"))
+
+
+def test_overlapping_risk_reasons_survive_without_overlapping_marks(controller):
+    state = controller.new_state()
+    response = controller.engine.check.return_value
+    response.risks = [
+        RiskItem(span_text="甲乙", reason="搜索避开已定位片段"),
+        RiskItem(span_text="甲乙", start_idx=0, end_idx=2, reason="使用有效索引"),
+        RiskItem(span_text="乙甲", start_idx=1, end_idx=3, reason="交叠片段的理由"),
+    ]
+    response.review = ReviewReport(
+        passed=False,
+        residual_risks=[RiskItem(span_text="<稿内敏感信息>", reason="复查<未通过>")],
+        info_loss_warnings=["<遗漏提醒>"],
+    )
+
+    check(controller, state, raw_text="甲乙甲乙")
+
+    source, details = state.result_html.split('<hr class="swc-divider">')
+    assert source.count('<mark class="swc-mark">') == 2
+    assert "乙甲" not in details
+    assert '<sup class="swc-badge">1</sup> 使用有效索引' in details
+    assert '<sup class="swc-badge">2</sup> 搜索避开已定位片段' in details
+    assert '<sup class="swc-badge">3</sup> 交叠片段的理由' in details
+    assert '&lt;稿内敏感信息&gt; · 复查&lt;未通过&gt;' in details
+    assert '<ul class="swc-review"><li>&lt;遗漏提醒&gt;</li></ul>' in details
+    assert state.check_status[0] == "复查未通过" and not state.can_confirm
+
+
+@pytest.mark.parametrize("kept_summary", [[], ["日期"]])
+def test_pass_ready_without_actionable_risks_shows_compact_result(controller, kept_summary):
+    state = controller.new_state()
+    response = controller.engine.check.return_value
+    response.status = CheckStatus.PASS_READY
+    response.risks = [RiskItem(span_text=FINAL, reason="保留理由", recommended_action=ActionDecision.KEEP)]
+    response.kept_summary = kept_summary
+    response.omitted_summary = ["重复摘要"]
+
+    check(controller, state)
+
+    assert "未发现需要修改的隐私风险。" in state.result_html
+    assert ("swc-kept-tag" in state.result_html) is bool(kept_summary)
+    for forbidden in ("swc-mark", "swc-divider", "保留理由", "重复摘要"):
+        assert forbidden not in state.result_html
 
 
 def test_build_demo_config_and_event_wiring(controller):

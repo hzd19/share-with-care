@@ -21,7 +21,10 @@ _RULES = (
         "身份证号码可直接识别个人。",
     ),
     (
-        re.compile(r"学号[:：]?\s*[A-Za-z0-9_-]{6,}"),
+        re.compile(
+            r"学号[:：]?\s*(?![A-Za-z0-9_*#-]*[xX*#]{3,})"
+            r"(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{6,}"
+        ),
         RiskCategory.DIRECT_IDENTIFIER,
         RiskSeverity.MEDIUM,
         ActionDecision.MASK,
@@ -40,7 +43,8 @@ _RULES = (
     (
         re.compile(
             r"(?:宿舍[:：]?[^\S\r\n]*)?(?:紫荆(?:园)?|南区)?[0-9]+号楼[0-9]+室"
-            r"|宿舍[:：]?[^\S\r\n]*[^\s，。；、！？：,.!?;:]+"
+            r"|宿舍[:：][^\S\r\n]*[^\s，。；、！？：,.!?;:]+"
+            r"|宿舍[^\S\r\n]*[A-Za-z0-9#\-]+[号楼栋室房]*"
         ),
         RiskCategory.QUASI_IDENTIFIER,
         RiskSeverity.MEDIUM,
