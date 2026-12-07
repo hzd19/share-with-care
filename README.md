@@ -105,6 +105,20 @@ python app/web_ui.py
 
 打开 [http://127.0.0.1:7860](http://127.0.0.1:7860)，点击「载入示例」，选择「手动复制（微信 / QQ）」，点击「开始隐私检查」。核对最终稿与目标渠道，勾选确认，点击「确认并锁定」再点击「复制确认稿」，即可粘贴到微信或 QQ。**完整流程无需任何飞书配置。** 需要向飞书测试群实际发送时，可在本地 `.env` 中填写对应的 Webhook 和签名密钥。
 
+#### V2 飞书企业自建应用机器人启动
+
+在飞书开放平台创建企业自建应用并开启机器人能力后，仅需申请以下**最小权限**：
+- `im:message.p2p_msg:readonly`（仅接收用户主动发给机器人的单聊消息）
+- `im:message:send_as_bot`（以机器人身份回复卡片及向白名单目标群发送确认稿）
+
+在事件订阅中配置**使用长连接接收事件**，订阅 `im.message.receive_v1` 并开启卡片回传交互（`card.action.trigger`）。将机器人拉入测试群后，在本地 `.env` 填入 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_CHAT_ID_STAFF`、`FEISHU_CHAT_ID_PUBLIC`，保持 `ollama serve` 运行并启动：
+
+```bash
+python -m feishu.bot_client
+```
+
+> **V1 / V2 数据边界说明**：V1（本地网页 + Webhook）下原文与推理全程留在本机，**原文不出端**；V2（飞书应用机器人）下本机 Ollama 负责隐私推理，**原文会经飞书单聊通道传输，但不会上传任何第三方云端大模型**，每张交互卡片底部均会如实提示该边界。
+
 在仓库根目录的另一个终端运行测试和基准评测，保持 Ollama 运行。
 
 ```bash
@@ -208,6 +222,20 @@ python app/web_ui.py
 ```
 
 Open [http://127.0.0.1:7860](http://127.0.0.1:7860), click **载入示例** (Load example), select **手动复制（微信 / QQ）** (Manual copy), and click **开始隐私检查** (Start privacy check). Review the final draft and channel, check the acknowledgement box, click **确认并锁定** (Confirm and lock), then click **复制确认稿** (Copy confirmed draft). Paste the draft into WeChat or QQ. **The full workflow requires zero Feishu configuration.** For optional live delivery to a Feishu test group, fill in its Webhook and signing secret in your local `.env`.
+
+#### V2 Feishu Self-Built App Bot
+
+Create a Feishu self-built app with Bot capability enabled and grant only the **least-privilege scopes**:
+- `im:message.p2p_msg:readonly` (receive direct messages proactively sent to the bot)
+- `im:message:send_as_bot` (reply with interactive cards and send confirmed drafts to allowlisted groups)
+
+Enable **Long Connection** in Event Subscriptions, subscribe to `im.message.receive_v1`, and enable interactive card callbacks (`card.action.trigger`). Add the bot to your test groups, fill in `FEISHU_APP_ID`, `FEISHU_APP_SECRET`, `FEISHU_CHAT_ID_STAFF`, and `FEISHU_CHAT_ID_PUBLIC` in your local `.env`, keep `ollama serve` running, and launch:
+
+```bash
+python -m feishu.bot_client
+```
+
+> **V1 vs. V2 Data Boundary**: In V1 (Local Web UI + Webhook), raw text and inference remain strictly on-device. In V2 (Feishu App Bot), privacy inference still runs locally on Ollama—raw text transits Feishu's P2P channel but is **never uploaded to any third-party cloud LLM**, and every card discloses this boundary.
 
 With Ollama still running, run the tests and benchmark from another terminal at the repository root.
 
