@@ -61,9 +61,9 @@ from feishu.card_builder import (
 logger = logging.getLogger(__name__)
 
 _CANCEL_WORDS = frozenset({"取消", "取消检查", "cancel"})
-_FIELD_PATTERN = re.compile(
-    r"(目的|受众|授权|原文|正文|内容)\s*[:：]\s*([^\n]+?)(?=\s*(?:目的|受众|授权|原文|正文|内容)\s*[:：]|$)"
-)
+_CHECK_CANCELLED_MESSAGE = "已取消本次隐私检查。"
+_RAW_TEXT_FIELDS = ("原文", "正文", "内容")
+_FIELD_PATTERN = re.compile(r"(目的|受众|授权|原文|正文|内容)\s*[:：]")
 
 
 class FeishuBotConfig(BaseModel):
@@ -97,47 +97,57 @@ def load_feishu_bot_config_from_env() -> FeishuBotConfig:
     )
 
 
-def _apply_keyword_hints(text: str, ctx: dict[str, Any]) -> None:
-    if any(kw in text for kw in ("公开群", "大群", "全员群", "跨组公开")):
+def _apply_keyword_hints(
+    audience_text: str,
+    authorization_text: str,
+    ctx: dict[str, Any],
+) -> None:
+    if any(kw in audience_text for kw in ("公开群", "大群", "全员群", "跨组公开")):
         ctx["audience_scope"] = AudienceScope.PUBLIC_GROUP
         ctx["target_group_alias"] = "public"
         if not ctx["audience"]:
             ctx["audience"] = "公开群"
-    elif any(kw in text for kw in ("工作人员群", "内部群", "核心群", "工作群")):
+    elif any(kw in audience_text for kw in ("工作人员群", "内部群", "核心群", "工作群")):
         ctx["audience_scope"] = AudienceScope.STAFF_INTERNAL
         ctx["target_group_alias"] = "staff"
         if not ctx["audience"]:
             ctx["audience"] = "工作人员群"
-    elif any(kw in text for kw in ("项目组", "课程组", "课题组")) and ctx["audience_scope"] is AudienceScope.CUSTOM:
+    elif any(kw in audience_text for kw in ("项目组", "课程组", "课题组")) and ctx["audience_scope"] is AudienceScope.CUSTOM:
         ctx["audience_scope"] = AudienceScope.COURSE_TEAM
         if not ctx["audience"]:
             ctx["audience"] = "项目组"
 
-    if any(kw in text for kw in ("未授权", "未获授权", "没有授权", "没授权", "不同意")):
+    if any(kw in authorization_text for kw in ("未授权", "未获授权", "没有授权", "没授权", "不同意")):
         ctx["authorization"] = AuthorizationStatus.UNAUTHORIZED
-    elif any(kw in text for kw in ("已授权", "已获授权", "授权了", "已同意", "本人同意")):
+    elif any(kw in authorization_text for kw in ("已授权", "已获授权", "授权了", "已同意", "本人同意")):
         ctx["authorization"] = AuthorizationStatus.AUTHORIZED
-    elif any(kw in text for kw in ("不涉及第三方", "无第三方", "不涉及他人")):
+    elif any(kw in authorization_text for kw in ("不涉及第三方", "无第三方", "不涉及他人")):
         ctx["authorization"] = AuthorizationStatus.NOT_APPLICABLE
 
 
 def _parse_fields(text: str) -> tuple[dict[str, str], str]:
-    fields: dict[str, str] = {}
+    field_lines: dict[str, list[str]] = {}
     remaining_lines: list[str] = []
+    raw_key: str | None = None
     for line in text.splitlines():
         matches = list(_FIELD_PATTERN.finditer(line))
-        if not matches:
-            stripped = line.strip()
-            if stripped:
-                remaining_lines.append(stripped)
+        prefix = line[: matches[0].start()].strip() if matches else line.strip()
+        if raw_key is not None and (not matches or prefix):
+            field_lines[raw_key].append(line)
             continue
-        prefix = line[: matches[0].start()].strip()
         if prefix:
             remaining_lines.append(prefix)
-        for match in matches:
+        if not matches:
+            continue
+        ends = [match.start() for match in matches[1:]] + [len(line)]
+        for match, end in zip(matches, ends):
             key = match.group(1)
-            val = match.group(2).strip().rstrip("，,；;")
-            fields[key] = val
+            value = line[match.end() : end].strip()
+            if key not in _RAW_TEXT_FIELDS or end < len(line):
+                value = value.rstrip("，,；;")
+            field_lines[key] = [value]
+        raw_key = key if key in _RAW_TEXT_FIELDS else None
+    fields = {key: "\n".join(lines).strip() for key, lines in field_lines.items()}
     return fields, "\n".join(remaining_lines).strip()
 
 
@@ -152,13 +162,7 @@ def parse_initial_message(text: str) -> tuple[str, ShareContext]:
         "authorization": AuthorizationStatus.UNKNOWN,
     }
     raw_text = fields.get("原文") or fields.get("正文") or fields.get("内容") or remaining or text.strip()
-
-    if "受众" in fields:
-        _apply_keyword_hints(fields["受众"], ctx_data)
-    if "授权" in fields:
-        _apply_keyword_hints(fields["授权"], ctx_data)
-    if fields:
-        _apply_keyword_hints(text, ctx_data)
+    _apply_keyword_hints(fields.get("受众", remaining), fields.get("授权", remaining), ctx_data)
 
     return raw_text, ShareContext(**ctx_data)
 
@@ -174,12 +178,10 @@ def merge_clarification_reply(reply_text: str, base: ShareContext) -> ShareConte
         "authorization": base.authorization,
         "authorization_note": base.authorization_note,
     }
-    _apply_keyword_hints(reply_text, ctx_data)
+    _apply_keyword_hints(fields.get("受众", remaining), fields.get("授权", remaining), ctx_data)
 
-    if not ctx_data["purpose"]:
-        fallback = remaining or reply_text.strip()
-        if fallback and fallback not in ("公开群", "工作人员群", "已授权", "未授权"):
-            ctx_data["purpose"] = fallback
+    if not ctx_data["purpose"] and remaining not in ("公开群", "工作人员群", "已授权", "未授权"):
+        ctx_data["purpose"] = remaining
 
     return ShareContext(**ctx_data)
 
@@ -221,7 +223,11 @@ class LarkMessageAdapter:
             )
             .build()
         )
-        response = self._client.im.v1.message.reply(request)
+        try:
+            response = self._client.im.v1.message.reply(request)
+        except Exception:
+            logger.warning("Failed to reply card: SDK request raised an exception.")
+            return None
         if response.success() and response.data is not None:
             return response.data.message_id
         logger.warning("Failed to reply card: code=%s", getattr(response, "code", None))
@@ -238,7 +244,11 @@ class LarkMessageAdapter:
             )
             .build()
         )
-        response = self._client.im.v1.message.patch(request)
+        try:
+            response = self._client.im.v1.message.patch(request)
+        except Exception:
+            logger.warning("Failed to patch card: SDK request raised an exception.")
+            return False
         if not response.success():
             logger.warning("Failed to patch card: code=%s", getattr(response, "code", None))
             return False
@@ -369,6 +379,7 @@ class FeishuBotService:
         self._submit_task = submit_task if submit_task is not None else self._executor.submit
         self._lock = Lock()
         self._seen_message_ids: set[str] = set()
+        self._generations: dict[tuple[str, str], int] = {}
         self._pending: dict[tuple[str, str], _PendingClarification] = {}
         self._drafts: dict[str, _DraftRecord] = {}
         self._card_to_draft: dict[str, str] = {}
@@ -411,40 +422,55 @@ class FeishuBotService:
         if not text:
             return None
 
+        session_key = (open_id, chat_id)
+        cancelled = text.lower() in _CANCEL_WORDS
         with self._lock:
             if message_id in self._seen_message_ids:
                 return None
             self._seen_message_ids.add(message_id)
+            # Order checks by message acceptance even if workers start out of order.
+            gen = self._generations.get(session_key, 0) + 1
+            self._generations[session_key] = gen
+            if cancelled:
+                self._pending.pop(session_key, None)
+                cancelled_card_ids: list[str] = []
+                for draft in self._drafts.values():
+                    if draft.state == "ready" and (draft.owner_open_id, draft.p2p_chat_id) == session_key:
+                        self._cancel_draft(draft)
+                        cancelled_card_ids.append(draft.card_message_id)
+            pending = None if cancelled else self._pending.get(session_key)
 
-        self._submit_task(self._process_p2p_text, message_id, chat_id, open_id, text)
+        if cancelled:
+            self._submit_task(self._reply_to_check_cancellation, message_id, cancelled_card_ids)
+        else:
+            self._submit_task(self._process_p2p_text, message_id, session_key, text, gen, pending)
         return None
+
+    def _cancel_draft(self, draft: _DraftRecord) -> None:
+        """Cancel a ready draft while holding the service lock."""
+        draft.state = "cancelled"
+        self._confirmation_manager.invalidate_draft(draft.draft_id, reason="用户已取消发送。")
+
+    def _reply_to_check_cancellation(self, message_id: str, card_message_ids: list[str]) -> None:
+        receipt = build_receipt_card("CANCELLED", _CHECK_CANCELLED_MESSAGE)
+        self._messenger.reply_card(message_id, receipt)
+        for card_message_id in card_message_ids:
+            self._messenger.patch_card(card_message_id, receipt)
 
     def _process_p2p_text(
         self,
         message_id: str,
-        chat_id: str,
-        open_id: str,
+        session_key: tuple[str, str],
         text: str,
+        gen: int,
+        pending: _PendingClarification | None,
     ) -> None:
-        session_key = (open_id, chat_id)
-        if text.strip().lower() in _CANCEL_WORDS:
-            with self._lock:
-                self._pending.pop(session_key, None)
-            self._messenger.reply_card(
-                message_id,
-                build_receipt_card("CANCELLED", "已取消本次隐私检查。"),
-            )
-            return
-
         card_message_id = self._messenger.reply_card(message_id, build_checking_card())
         if not card_message_id:
             return
 
-        with self._lock:
-            pending = self._pending.get(session_key)
-
         fields, _ = _parse_fields(text)
-        has_explicit_raw_text = any(fields.get(k) for k in ("原文", "正文", "内容"))
+        has_explicit_raw_text = any(fields.get(key) for key in _RAW_TEXT_FIELDS)
 
         if pending is not None and not has_explicit_raw_text:
             raw_text = pending.raw_text
@@ -487,47 +513,44 @@ class FeishuBotService:
             )
         )
 
-        if response.status is CheckStatus.NEEDS_CLARIFICATION:
-            with self._lock:
-                self._pending[session_key] = _PendingClarification(
-                    raw_text=raw_text,
-                    context=context,
-                )
-            self._messenger.patch_card(
-                card_message_id,
-                build_clarification_card(response.clarification_questions),
+        revised_text = (response.revised_text or "").strip()
+        record = None
+        needs_clarification = response.status is CheckStatus.NEEDS_CLARIFICATION
+        if needs_clarification:
+            result_card = build_clarification_card(response.clarification_questions)
+        else:
+            result_card = build_result_card(
+                response,
+                allowed_group_aliases=list(self._group_chat_ids.keys()),
+                default_group_alias=context.target_group_alias,
             )
-            return
+            if response.review and response.review.passed and revised_text:
+                open_id, chat_id = session_key
+                record = _DraftRecord(
+                    draft_id=response.draft_id,
+                    revised_text=revised_text,
+                    owner_open_id=open_id,
+                    p2p_chat_id=chat_id,
+                    card_message_id=card_message_id,
+                    check_status=response.status,
+                    audience_scope=resolved_scope,
+                    risk_count=len(response.risks),
+                )
 
         with self._lock:
-            self._pending.pop(session_key, None)
+            stale = self._generations[session_key] != gen
+            if not stale:
+                if needs_clarification:
+                    self._pending[session_key] = _PendingClarification(raw_text, context)
+                else:
+                    self._pending.pop(session_key, None)
+                    if record is not None:
+                        self._confirmation_manager.register_draft(response, checked_scope=resolved_scope)
+                        self._drafts[record.draft_id] = record
+                        self._card_to_draft[card_message_id] = record.draft_id
 
-        revised_text = (response.revised_text or "").strip()
-        if response.review and response.review.passed and revised_text:
-            self._confirmation_manager.register_draft(
-                response,
-                checked_scope=resolved_scope,
-            )
-            record = _DraftRecord(
-                draft_id=response.draft_id,
-                revised_text=revised_text,
-                owner_open_id=open_id,
-                p2p_chat_id=chat_id,
-                card_message_id=card_message_id,
-                check_status=response.status,
-                audience_scope=resolved_scope,
-                risk_count=len(response.risks),
-                state="ready",
-            )
-            with self._lock:
-                self._drafts[response.draft_id] = record
-                self._card_to_draft[card_message_id] = response.draft_id
-
-        result_card = build_result_card(
-            response,
-            allowed_group_aliases=list(self._group_chat_ids.keys()),
-            default_group_alias=context.target_group_alias,
-        )
+        if stale:
+            result_card = build_receipt_card("CANCELLED", _CHECK_CANCELLED_MESSAGE)
         self._messenger.patch_card(card_message_id, result_card)
 
     def on_card_action(self, data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
@@ -581,11 +604,7 @@ class FeishuBotService:
                         toast_type="warning",
                         toast_content="当前草稿已处理，无法重复取消。",
                     )
-                draft.state = "cancelled"
-                self._confirmation_manager.invalidate_draft(
-                    draft.draft_id,
-                    reason="用户已取消发送。",
-                )
+                self._cancel_draft(draft)
                 return _card_action_response(
                     toast_type="info",
                     toast_content="已取消发送。",
@@ -683,7 +702,6 @@ class FeishuBotService:
         return _card_action_response(
             toast_type="info",
             toast_content="正在发送至目标群…",
-            card=build_sending_card(target_alias),
         )
 
     def _deliver_to_group(
@@ -692,6 +710,7 @@ class FeishuBotService:
         target_alias: str,
         target_chat_id: str,
     ) -> None:
+        self._messenger.patch_card(draft.card_message_id, build_sending_card(target_alias))
         result = self._messenger.send_group_text(
             chat_id=target_chat_id,
             target_group_alias=target_alias,
@@ -706,8 +725,6 @@ class FeishuBotService:
             target_group_alias=target_alias,
             platform_message_id=result.platform_message_id,
         )
-        self._messenger.patch_card(draft.card_message_id, receipt_card)
-
         self._safe_audit_log(
             AuditLogEntry(
                 channel=ChannelType.FEISHU_BOT,
@@ -720,6 +737,7 @@ class FeishuBotService:
                 metadata={"event": "send"},
             )
         )
+        self._messenger.patch_card(draft.card_message_id, receipt_card)
 
 
 def _ensure_ssl_cert_file() -> None:
@@ -739,7 +757,7 @@ def build_ws_client(
     config: FeishuBotConfig,
     service: FeishuBotService,
 ) -> lark.ws.Client:
-    """Create the Feishu SDK long-connection client with LogLevel.INFO."""
+    """Create the Feishu SDK long-connection client with warning-level logging."""
     _ensure_ssl_cert_file()
     event_handler = (
         lark.EventDispatcherHandler.builder("", "")
@@ -751,7 +769,7 @@ def build_ws_client(
         config.app_id,
         config.app_secret.get_secret_value(),
         event_handler=event_handler,
-        log_level=lark.LogLevel.INFO,
+        log_level=lark.LogLevel.WARNING,
     )
 
 
@@ -767,6 +785,7 @@ def main() -> None:
         lark.Client.builder()
         .app_id(config.app_id)
         .app_secret(config.app_secret.get_secret_value())
+        .timeout(10)
         .log_level(lark.LogLevel.INFO)
         .build()
     )

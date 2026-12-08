@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-import importlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,7 @@ from core.privacy_engine import PrivacyEngine
 from core.schemas import (
     ActionDecision,
     AudienceScope,
+    AuthorizationStatus,
     CheckRequest,
     CheckResponse,
     CheckStatus,
@@ -30,13 +32,15 @@ from core.schemas import (
     RiskSeverity,
     SendStatus,
 )
+from feishu import bot_client
 from feishu.bot_client import (
     FeishuBotConfig,
     FeishuBotService,
     LarkMessageAdapter,
     build_ws_client,
+    parse_initial_message,
 )
-from feishu.card_builder import DATA_BOUNDARY_NOTE, build_result_card
+from feishu.card_builder import DATA_BOUNDARY_NOTE, build_receipt_card, build_result_card
 
 RAW_SENSITIVE = "小林因抑郁症治疗，本周无法参加，电话 13812345678。任务由小周接手。"
 REVISED_SAFE = "小林本周无法参加，任务由小周接手。"
@@ -221,6 +225,74 @@ def _extract_card_from_call(call_args: Any) -> dict[str, Any]:
     return json.loads(req.request_body.content)
 
 
+@pytest.mark.parametrize(
+    ("text", "scope", "alias", "authorization"),
+    [
+        (
+            "公开群 未授权\n受众：工作人员群（未授权者除外）\n"
+            "授权：已授权（由公开群发起）\n原文：发到公开群，未授权。",
+            AudienceScope.STAFF_INTERNAL,
+            "staff",
+            AuthorizationStatus.AUTHORIZED,
+        ),
+        (
+            "工作人员群 已授权\n原文：发到公开群，未授权。",
+            AudienceScope.STAFF_INTERNAL,
+            "staff",
+            AuthorizationStatus.AUTHORIZED,
+        ),
+        (
+            "目的：通知公开群已授权的人员\n正文：发到公开群，未授权。",
+            AudienceScope.CUSTOM,
+            None,
+            AuthorizationStatus.UNKNOWN,
+        ),
+        (
+            "已授权\n受众：工作人员群（未授权者除外）\n内容：发到公开群，未授权。",
+            AudienceScope.STAFF_INTERNAL,
+            "staff",
+            AuthorizationStatus.AUTHORIZED,
+        ),
+    ],
+)
+def test_keyword_hints_use_only_the_matching_field_or_remaining_text(
+    text: str,
+    scope: AudienceScope,
+    alias: str | None,
+    authorization: AuthorizationStatus,
+) -> None:
+    raw_text, context = parse_initial_message(text)
+
+    assert raw_text == "发到公开群，未授权。"
+    assert context.audience_scope is scope
+    assert context.target_group_alias == alias
+    assert context.authorization is authorization
+
+
+@pytest.mark.parametrize(
+    ("raw_field", "raw_value", "tail"),
+    [
+        ("原文", "第一行，\n\n第二行", "\n授权：已授权"),
+        ("原文", "\n第一行\n第二行", ""),
+        ("正文", "第一行\n第二行", ""),
+        ("内容", "\n第一行\n举例写为授权：未授权\n第二行", "\n授权：已授权"),
+    ],
+)
+def test_multiline_original_preserves_lines_until_next_header_or_eof(
+    raw_field: str, raw_value: str, tail: str
+) -> None:
+    raw_text, context = parse_initial_message(
+        f"目的：同步进度；受众：工作人员群\n{raw_field}：{raw_value}{tail}"
+    )
+
+    assert raw_text == raw_value.lstrip("\n")
+    assert context.purpose == "同步进度"
+    assert context.audience == "工作人员群"
+    assert context.authorization is (
+        AuthorizationStatus.AUTHORIZED if tail else AuthorizationStatus.UNKNOWN
+    )
+
+
 def test_message_id_deduplication_and_p2p_filter(tmp_path: Path) -> None:
     llm = _FakeLLMClient()
     service, fake_lark, _ = _build_service(tmp_path, llm_client=llm)
@@ -314,10 +386,16 @@ def test_two_round_clarification_and_cancel_clear(tmp_path: Path) -> None:
     assert "需要补充分享情境" in card_1["header"]["title"]["content"]
     assert all(el.get("tag") != "form" for el in card_1["body"]["elements"])
 
+    service.on_message_receive(_make_p2p_event(message_id="om_c_audience", text="受众：公开群"))
+    assert len(llm.calls) == 0
+    audience_card = _extract_card_from_call(fake_lark.im.v1.message.patch.call_args)
+    assert "需要补充分享情境" in audience_card["header"]["title"]["content"]
+    assert "达成什么目的" in json.dumps(audience_card, ensure_ascii=False)
+
     service.on_message_receive(
         _make_p2p_event(
             message_id="om_c2",
-            text="目的：跨组任务交接\n受众：公开群\n授权：未授权",
+            text="目的：跨组任务交接\n授权：未授权",
         )
     )
     assert len(llm.calls) == 1
@@ -344,7 +422,69 @@ def test_two_round_clarification_and_cancel_clear(tmp_path: Path) -> None:
     assert "已取消" in cancel_card["header"]["title"]["content"]
 
 
-def test_form_confirm_sends_plain_text_and_writes_redacted_audit(tmp_path: Path) -> None:
+@pytest.mark.parametrize("new_text", ["取消", "原文：更新后的待检查消息"])
+@pytest.mark.parametrize("old_status", [CheckStatus.NEEDS_CLARIFICATION, CheckStatus.PASS_READY])
+def test_superseded_check_cannot_restore_pending_or_publish_draft(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    new_text: str,
+    old_status: CheckStatus,
+) -> None:
+    service, fake_lark, _ = _build_service(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+    original_check = service._engine.check
+
+    def check(request: CheckRequest) -> CheckResponse:
+        if request.raw_text != RAW_SENSITIVE:
+            return original_check(request)
+        started.set()
+        assert release.wait(timeout=5)
+        if old_status is CheckStatus.NEEDS_CLARIFICATION:
+            return CheckResponse(status=old_status, clarification_questions=["旧检查的问题"])
+        return CheckResponse(
+            status=old_status,
+            revised_text=REVISED_SAFE,
+            review=ReviewReport(passed=True),
+        )
+
+    monkeypatch.setattr(service._engine, "check", check)
+    register_draft = Mock(wraps=service._confirmation_manager.register_draft)
+    monkeypatch.setattr(service._confirmation_manager, "register_draft", register_draft)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        old = pool.submit(
+            service.on_message_receive, _make_p2p_event(message_id="om_old", text=RAW_SENSITIVE)
+        )
+        try:
+            assert started.wait(timeout=5)
+            service.on_message_receive(_make_p2p_event(message_id="om_new", text=new_text))
+        finally:
+            release.set()
+        old.result(timeout=5)
+
+    pending = service._pending.get((OWNER_OPEN_ID, P2P_CHAT_ID))
+    if new_text == "取消":
+        assert pending is None
+    else:
+        assert pending is not None
+        assert pending.raw_text == "更新后的待检查消息"
+    register_draft.assert_not_called()
+    assert service._drafts == service._card_to_draft == {}
+
+    updates = fake_lark.im.v1.message.patch.call_args_list
+    (old_update,) = [update for update in updates if update.args[0].message_id == "om_card_1"]
+    assert _extract_card_from_call(old_update) == build_receipt_card(
+        "CANCELLED", "已取消本次隐私检查。"
+    )
+
+
+@pytest.mark.parametrize("patch_fails", [False, True])
+def test_form_confirm_sends_plain_text_and_writes_redacted_audit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    patch_fails: bool,
+) -> None:
     service, fake_lark, audit_path = _build_service(tmp_path)
 
     service.on_message_receive(
@@ -353,6 +493,16 @@ def test_form_confirm_sends_plain_text_and_writes_redacted_audit(tmp_path: Path)
             text=f"原文：{RAW_SENSITIVE}\n目的：任务交接\n受众：公开群\n授权：未授权",
         )
     )
+    calls = Mock()
+    messages = fake_lark.im.v1.message
+    calls.attach_mock(messages.patch, "patch")
+    calls.attach_mock(messages.create, "create")
+    audit = Mock(wraps=service._audit_logger.log)
+    calls.attach_mock(audit, "audit")
+    monkeypatch.setattr(service._audit_logger, "log", audit)
+    if patch_fails:
+        messages.patch.side_effect = requests.Timeout("card update timed out")
+
     resp = service.on_card_action(
         _make_card_action_event(
             open_message_id="om_card_1",
@@ -360,8 +510,15 @@ def test_form_confirm_sends_plain_text_and_writes_redacted_audit(tmp_path: Path)
             target_group_alias="public",
         )
     )
-    assert resp.card is not None
-    assert "正在发送" in resp.card.data["header"]["title"]["content"]
+    assert resp.card is None
+    assert resp.toast.type == "info"
+    assert [call[0] for call in calls.mock_calls] == ["patch", "create", "audit", "patch"]
+    sending_update, receipt_update = messages.patch.call_args_list[1:]
+    assert sending_update.args[0].message_id == receipt_update.args[0].message_id == "om_card_1"
+    sending_card = _extract_card_from_call(sending_update)
+    assert "正在发送" in sending_card["header"]["title"]["content"]
+    if patch_fails:
+        assert caplog.text.count("Failed to patch card") == 2
 
     assert fake_lark.im.v1.message.create.call_count == 1
     create_req = fake_lark.im.v1.message.create.call_args.args[0]
@@ -370,7 +527,7 @@ def test_form_confirm_sends_plain_text_and_writes_redacted_audit(tmp_path: Path)
     assert create_req.request_body.msg_type == "text"
     assert json.loads(create_req.request_body.content) == {"text": REVISED_SAFE}
 
-    receipt_card = _extract_card_from_call(fake_lark.im.v1.message.patch.call_args)
+    receipt_card = _extract_card_from_call(receipt_update)
     assert "SENT" in receipt_card["header"]["title"]["content"]
     assert "om_group_sent_001" in json.dumps(receipt_card, ensure_ascii=False)
     assert all(el.get("tag") != "form" for el in receipt_card["body"]["elements"])
@@ -561,6 +718,42 @@ def test_cancel_then_confirm_is_rejected(tmp_path: Path) -> None:
     assert fake_lark.im.v1.message.create.call_count == 0
 
 
+def test_text_cancel_updates_ready_cards_and_rejects_later_confirm(tmp_path: Path) -> None:
+    service, fake_lark, _ = _build_service(tmp_path)
+    messages = fake_lark.im.v1.message
+    for index, chat_id in enumerate((P2P_CHAT_ID, P2P_CHAT_ID, "oc_other_p2p"), start=1):
+        service.on_message_receive(
+            _make_p2p_event(
+                message_id=f"om_ready_{index}",
+                chat_id=chat_id,
+                text=f"原文：{RAW_SENSITIVE}\n目的：任务交接\n受众：公开群\n授权：未授权",
+            )
+        )
+        card = _extract_card_from_call(messages.patch.call_args)
+        assert any(element.get("tag") == "form" for element in card["body"]["elements"])
+    messages.patch.reset_mock()
+
+    service.on_message_receive(_make_p2p_event(message_id="om_cancel_text", text="取消"))
+
+    receipt = build_receipt_card("CANCELLED", "已取消本次隐私检查。")
+    assert messages.reply.call_args.args[0].message_id == "om_cancel_text"
+    assert _extract_card_from_call(messages.reply.call_args) == receipt
+    updates = {
+        update.args[0].message_id: _extract_card_from_call(update)
+        for update in messages.patch.call_args_list
+    }
+    assert updates == {"om_card_1": receipt, "om_card_2": receipt}
+    for card_id in updates:
+        response = service.on_card_action(
+            _make_card_action_event(
+                open_message_id=card_id, action="confirm_send", target_group_alias="public"
+            )
+        )
+        assert response.toast.type == "error"
+        assert "已取消" in response.toast.content
+    messages.create.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "exc",
     [requests.Timeout("read timed out"), ConnectionError("network reset")],
@@ -589,23 +782,32 @@ def test_timeout_marks_unknown_with_zero_retry(tmp_path: Path, exc: Exception) -
     assert '"send_status":"unknown"' in audit_path.read_text(encoding="utf-8")
 
 
-def test_v1_imports_cleanly_without_v2_env_and_secret_hygiene(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+def test_reply_card_sdk_exception_returns_none_and_logs_warning(
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    for var in (
-        "FEISHU_APP_ID",
-        "FEISHU_APP_SECRET",
-        "FEISHU_CHAT_ID_STAFF",
-        "FEISHU_CHAT_ID_PUBLIC",
-    ):
-        monkeypatch.delenv(var, raising=False)
+    fake_lark = _make_fake_lark_client()
+    fake_lark.im.v1.message.reply.side_effect = requests.Timeout("reply timed out")
 
-    feishu_pkg = importlib.import_module("feishu")
-    importlib.reload(feishu_pkg)
-    assert hasattr(feishu_pkg, "FeishuWebhookSender")
-    assert hasattr(feishu_pkg, "load_feishu_groups_from_env")
+    assert LarkMessageAdapter(fake_lark).reply_card("om_check", {}) is None
+    assert "Failed to reply card" in caplog.text
 
+
+def test_main_configures_http_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = FeishuBotConfig(app_id="cli_test_app_id", app_secret=APP_SECRET_VALUE)
+    ws_client = Mock()
+
+    def make_ws_client(config: FeishuBotConfig, service: FeishuBotService) -> Mock:
+        assert service._messenger._client._config.timeout == 10
+        return ws_client
+
+    monkeypatch.setattr(bot_client, "load_feishu_bot_config_from_env", lambda: config)
+    monkeypatch.setattr(bot_client, "build_ws_client", make_ws_client)
+    bot_client.main()
+
+    ws_client.start.assert_called_once_with()
+
+
+def test_ws_client_uses_warning_log_level_and_hides_secret(tmp_path: Path) -> None:
     cfg = FeishuBotConfig(
         app_id="cli_test_app_id",
         app_secret=APP_SECRET_VALUE,
@@ -616,4 +818,36 @@ def test_v1_imports_cleanly_without_v2_env_and_secret_hygiene(
 
     service, _, _ = _build_service(tmp_path)
     ws_client = build_ws_client(cfg, service)
-    assert ws_client._log_level == lark.LogLevel.INFO
+    assert ws_client._log_level == lark.LogLevel.WARNING
+
+
+def test_v1_imports_are_lazy_and_v2_runs_without_import_warning() -> None:
+    result = subprocess.run(
+        [sys.executable, "-W", "error::RuntimeWarning", "-c", """
+import runpy
+import sys
+
+import feishu
+from feishu import FeishuWebhookSender, load_feishu_groups_from_env
+
+assert 'feishu.card_builder' not in sys.modules
+from feishu import build_result_card
+
+assert build_result_card is sys.modules['feishu.card_builder'].build_result_card
+assert 'feishu.bot_client' not in sys.modules
+assert 'lark_oapi' not in sys.modules
+runpy.run_module('feishu.bot_client', alter_sys=True)
+
+from feishu import FeishuBotConfig, FeishuBotService, load_feishu_bot_config_from_env
+
+bot_client = sys.modules['feishu.bot_client']
+assert FeishuBotConfig is bot_client.FeishuBotConfig
+assert FeishuBotService is bot_client.FeishuBotService
+assert load_feishu_bot_config_from_env is bot_client.load_feishu_bot_config_from_env
+"""],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
