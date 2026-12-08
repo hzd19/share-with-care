@@ -31,6 +31,7 @@ from core.schemas import (
     RiskItem,
     RiskSeverity,
     SendStatus,
+    ShareContext,
 )
 from feishu import bot_client
 from feishu.bot_client import (
@@ -38,6 +39,7 @@ from feishu.bot_client import (
     FeishuBotService,
     LarkMessageAdapter,
     build_ws_client,
+    merge_clarification_reply,
     parse_initial_message,
 )
 from feishu.card_builder import DATA_BOUNDARY_NOTE, build_receipt_card, build_result_card
@@ -266,6 +268,28 @@ def test_keyword_hints_use_only_the_matching_field_or_remaining_text(
     assert raw_text == "发到公开群，未授权。"
     assert context.audience_scope is scope
     assert context.target_group_alias == alias
+    assert context.authorization is authorization
+
+
+@pytest.mark.parametrize(
+    ("reply", "scope", "authorization", "purpose"),
+    [
+        ("公开群 已授权", AudienceScope.PUBLIC_GROUP, AuthorizationStatus.AUTHORIZED, ""),
+        ("大群", AudienceScope.PUBLIC_GROUP, AuthorizationStatus.UNKNOWN, ""),
+        ("项目组，;、不涉及第三方。", AudienceScope.COURSE_TEAM, AuthorizationStatus.NOT_APPLICABLE, ""),
+        ("通知公开群 已授权", AudienceScope.PUBLIC_GROUP, AuthorizationStatus.AUTHORIZED, "通知公开群 已授权"),
+    ],
+)
+def test_clarification_reply_purpose_fallback(
+    reply: str,
+    scope: AudienceScope,
+    authorization: AuthorizationStatus,
+    purpose: str,
+) -> None:
+    context = merge_clarification_reply(reply, ShareContext())
+
+    assert context.purpose == purpose
+    assert context.audience_scope is scope
     assert context.authorization is authorization
 
 

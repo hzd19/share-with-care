@@ -52,7 +52,12 @@ _RULES = (
         "具体宿舍或房间可用于定位学生住处。",
     ),
     (
-        re.compile(r"(?:微信号|微信|WeChat|wx)[:：]?\s*[A-Za-z][A-Za-z0-9_-]{4,}", re.I),
+        re.compile(
+            r"\bwx(?:id)?_[A-Za-z0-9_-]{4,}\b"
+            r"|(?:微信号|微信|WeChat)\s*(?:[是为]\s*)?"
+            r"(?:[:：]\s*|(?=[A-Za-z0-9_-]*[0-9_-]))[A-Za-z][A-Za-z0-9_-]{4,}",
+            re.I,
+        ),
         RiskCategory.DIRECT_IDENTIFIER,
         RiskSeverity.HIGH,
         ActionDecision.OMIT,

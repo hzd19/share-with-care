@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import ssl
+from string import punctuation
 from threading import Lock
 import time
 from typing import Any
@@ -64,6 +65,19 @@ _CANCEL_WORDS = frozenset({"取消", "取消检查", "cancel"})
 _CHECK_CANCELLED_MESSAGE = "已取消本次隐私检查。"
 _RAW_TEXT_FIELDS = ("原文", "正文", "内容")
 _FIELD_PATTERN = re.compile(r"(目的|受众|授权|原文|正文|内容)\s*[:：]")
+_PUBLIC_AUDIENCE_HINTS = ("公开群", "大群", "全员群", "跨组公开")
+_STAFF_AUDIENCE_HINTS = ("工作人员群", "内部群", "核心群", "工作群")
+_COURSE_AUDIENCE_HINTS = ("项目组", "课程组", "课题组")
+_UNAUTHORIZED_HINTS = ("未授权", "未获授权", "没有授权", "没授权", "不同意")
+_AUTHORIZED_HINTS = ("已授权", "已获授权", "授权了", "已同意", "本人同意")
+_NO_THIRD_PARTY_HINTS = ("不涉及第三方", "无第三方", "不涉及他人")
+_KEYWORD_ONLY_PATTERN = re.compile(
+    r"(?:[\s" + re.escape(punctuation + "，。；、：！？（）【】《》“”‘’…—·") + r"]|"
+    + "|".join(
+        _PUBLIC_AUDIENCE_HINTS + _STAFF_AUDIENCE_HINTS + _COURSE_AUDIENCE_HINTS
+        + _UNAUTHORIZED_HINTS + _AUTHORIZED_HINTS + _NO_THIRD_PARTY_HINTS
+    ) + r")*"
+)
 
 
 class FeishuBotConfig(BaseModel):
@@ -102,26 +116,26 @@ def _apply_keyword_hints(
     authorization_text: str,
     ctx: dict[str, Any],
 ) -> None:
-    if any(kw in audience_text for kw in ("公开群", "大群", "全员群", "跨组公开")):
+    if any(kw in audience_text for kw in _PUBLIC_AUDIENCE_HINTS):
         ctx["audience_scope"] = AudienceScope.PUBLIC_GROUP
         ctx["target_group_alias"] = "public"
         if not ctx["audience"]:
             ctx["audience"] = "公开群"
-    elif any(kw in audience_text for kw in ("工作人员群", "内部群", "核心群", "工作群")):
+    elif any(kw in audience_text for kw in _STAFF_AUDIENCE_HINTS):
         ctx["audience_scope"] = AudienceScope.STAFF_INTERNAL
         ctx["target_group_alias"] = "staff"
         if not ctx["audience"]:
             ctx["audience"] = "工作人员群"
-    elif any(kw in audience_text for kw in ("项目组", "课程组", "课题组")) and ctx["audience_scope"] is AudienceScope.CUSTOM:
+    elif any(kw in audience_text for kw in _COURSE_AUDIENCE_HINTS) and ctx["audience_scope"] is AudienceScope.CUSTOM:
         ctx["audience_scope"] = AudienceScope.COURSE_TEAM
         if not ctx["audience"]:
             ctx["audience"] = "项目组"
 
-    if any(kw in authorization_text for kw in ("未授权", "未获授权", "没有授权", "没授权", "不同意")):
+    if any(kw in authorization_text for kw in _UNAUTHORIZED_HINTS):
         ctx["authorization"] = AuthorizationStatus.UNAUTHORIZED
-    elif any(kw in authorization_text for kw in ("已授权", "已获授权", "授权了", "已同意", "本人同意")):
+    elif any(kw in authorization_text for kw in _AUTHORIZED_HINTS):
         ctx["authorization"] = AuthorizationStatus.AUTHORIZED
-    elif any(kw in authorization_text for kw in ("不涉及第三方", "无第三方", "不涉及他人")):
+    elif any(kw in authorization_text for kw in _NO_THIRD_PARTY_HINTS):
         ctx["authorization"] = AuthorizationStatus.NOT_APPLICABLE
 
 
@@ -180,7 +194,7 @@ def merge_clarification_reply(reply_text: str, base: ShareContext) -> ShareConte
     }
     _apply_keyword_hints(fields.get("受众", remaining), fields.get("授权", remaining), ctx_data)
 
-    if not ctx_data["purpose"] and remaining not in ("公开群", "工作人员群", "已授权", "未授权"):
+    if not ctx_data["purpose"] and not _KEYWORD_ONLY_PATTERN.fullmatch(remaining):
         ctx_data["purpose"] = remaining
 
     return ShareContext(**ctx_data)

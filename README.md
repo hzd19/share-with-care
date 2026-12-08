@@ -76,7 +76,7 @@ flowchart LR
 
 ```text
 share-with-care/
-├── app/       # V2 本地检查与确认网页（Gradio）
+├── app/       # V1 本地检查与确认网页界面（Gradio）
 ├── core/      # 数据契约、规则检查、本地模型引擎、强确认状态机
 ├── feishu/    # V1 飞书群 Webhook 签名发送 / V2 应用机器人扩展
 ├── config/    # 群别名白名单与规则配置
@@ -194,7 +194,7 @@ flowchart LR
 
 ```text
 share-with-care/
-├── app/       # V2 local inspection & confirmation web UI (Gradio)
+├── app/       # V1 local inspection & confirmation web UI (Gradio)
 ├── core/      # Data schemas, rule checker, local LLM engine, confirmation guard
 ├── feishu/    # V1 signed Feishu Webhook sender / V2 app bot extension
 ├── config/    # Group alias allowlist & rule definitions
