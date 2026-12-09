@@ -90,6 +90,7 @@ def test_ollama_config_loads_dotenv_and_environment(monkeypatch: pytest.MonkeyPa
     monkeypatch.delenv("OLLAMA_STAGED", raising=False)
     monkeypatch.delenv("OLLAMA_NUM_CTX", raising=False)
     monkeypatch.delenv("OLLAMA_REQUEST_TIMEOUT", raising=False)
+    monkeypatch.delenv("OLLAMA_AGENT_V1", raising=False)
     assert load_ollama_config_from_env() == OllamaConfig()
     load.assert_called_once_with()
 
@@ -98,8 +99,9 @@ def test_ollama_config_loads_dotenv_and_environment(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("OLLAMA_STAGED", "true")
     monkeypatch.setenv("OLLAMA_NUM_CTX", "4096")
     monkeypatch.setenv("OLLAMA_REQUEST_TIMEOUT", "120")
+    monkeypatch.setenv("OLLAMA_AGENT_V1", "1")
     assert load_ollama_config_from_env() == OllamaConfig(
-        "http://localhost:12345", "test-model", staged=True, num_ctx=4096, request_timeout=120
+        "http://localhost:12345", "test-model", staged=True, num_ctx=4096, request_timeout=120, agent_v1=True
     )
 
 
@@ -395,3 +397,52 @@ def test_staged_keeps_safe_original_then_reviews_it(post: Mock) -> None:
     assert post.call_count == 2
     assert result.status is CheckStatus.PASS_READY and result.revised_text == original
     assert result.review is not None and result.review.passed
+
+
+def test_v1_preserves_unselected_text_and_repairs_a_missed_rule(post: Mock) -> None:
+    request = _request(RAW_TEXT + "原值班员因在青禾医院复诊请假。")
+    risk = {
+        **_phone_risk("omit"),
+        "span_text": "原值班员因在青禾医院 复诊请假。",
+        "category": "sensitive_attribute",
+    }
+    _respond(post, json.dumps({"risks": [risk]}))
+    response = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(agent_v1=True))).check(request)
+
+    assert response.revised_text == RAW_TEXT.replace(PHONE, "[已隐去]")
+    assert response.review is not None and response.review.passed
+    assert {risk.source for risk in response.risks} == {"llm", "rule"}
+    assert post.call_count == 1
+    assert post.call_args.kwargs["json"]["options"]["num_predict"] == 640
+
+
+@pytest.mark.parametrize("authorized", [True, False])
+def test_v1_only_honors_keep_for_authorized_rule_matches(post: Mock, authorized: bool) -> None:
+    request = _request()
+    request.context.authorization = AuthorizationStatus.AUTHORIZED if authorized else AuthorizationStatus.UNKNOWN
+    _respond(post, json.dumps({"risks": [_phone_risk("keep")]}))
+    response = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(agent_v1=True))).check(request)
+
+    assert (PHONE in response.revised_text) is authorized
+    assert response.review is not None and response.review.passed
+
+
+@pytest.mark.parametrize(("quoted", "keeps_value"), [("DEMO202601", True), ("学号", False)])
+def test_v1_keep_decision_has_to_cover_the_full_identifier(post: Mock, quoted: str, keeps_value: bool) -> None:
+    request = _request("周五交接器材，登记使用学号 DEMO202601。")
+    request.context.authorization = AuthorizationStatus.AUTHORIZED
+    _respond(post, json.dumps({"risks": [{**_phone_risk("keep"), "span_text": quoted}]}))
+    response = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(agent_v1=True))).check(request)
+
+    assert ("DEMO202601" in response.revised_text) is keeps_value
+    assert response.review is not None and response.review.passed
+
+
+def test_v1_holds_a_draft_with_an_unanchored_privacy_claim(post: Mock) -> None:
+    _respond(post, json.dumps({"risks": [{**_phone_risk("omit"), "span_text": "原文以外的号码"}]}))
+    response = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(agent_v1=True))).check(
+        _request("周五15:00在报告厅集合。")
+    )
+    assert response.revised_text == "周五15:00在报告厅集合。"
+    assert response.review is not None and not response.review.passed
+    assert "无法在原文定位" in response.review.info_loss_warnings[0]

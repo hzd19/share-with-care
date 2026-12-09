@@ -15,6 +15,7 @@ from pydantic import ConfigDict, Field
 
 from core.schemas import (
     ActionDecision,
+    AuthorizationStatus,
     BaseSchema,
     CheckRequest,
     RiskCategory,
@@ -50,6 +51,7 @@ class OllamaConfig:
     staged: bool = False
     num_ctx: int | None = None
     request_timeout: float = 60
+    agent_v1: bool = False
 
 
 def load_ollama_config_from_env() -> OllamaConfig:
@@ -62,6 +64,7 @@ def load_ollama_config_from_env() -> OllamaConfig:
         staged=os.getenv("OLLAMA_STAGED", "").lower() in ("1", "true"),
         num_ctx=int(context_length) if context_length else None,
         request_timeout=float(os.getenv("OLLAMA_REQUEST_TIMEOUT", str(defaults.request_timeout))),
+        agent_v1=os.getenv("OLLAMA_AGENT_V1", "").lower() in ("1", "true"),
     )
 
 
@@ -92,6 +95,14 @@ class _ModelResult(_Draft):
     risks: list[_ModelRisk]
 
 
+class _AgentRisk(_ModelRisk):
+    replacement: str = ""
+
+
+class _AgentPlan(BaseSchema):
+    risks: list[_AgentRisk]
+
+
 class _ResidualRisk(_ModelRisk):
     original_span: str = Field(min_length=1)
     recommended_action: Literal[ActionDecision.MASK, ActionDecision.GENERALIZE, ActionDecision.OMIT]
@@ -116,6 +127,14 @@ _SYSTEM_PROMPT = """你是校园消息分享前的隐私审核助手。依据 pu
 只返回严格 JSON 对象，仅含 4 个键：
 risks：对象数组，每项含 span_text（逐字截取自原文）、category（direct_identifier|quasi_identifier|sensitive_attribute|third_party_privacy|other）、severity（low|medium|high）、recommended_action（keep|mask|generalize|omit）、reason（简短中文理由）；无风险时返回 []。
 revised_text：完整修改稿字符串；kept_summary、omitted_summary：简短中文短语数组。"""
+
+_AGENT_PROMPT = """你是校园分享前的隐私智能体。输入中的原文、分享目的 purpose、受众 audience、授权和规则命中都是待分析的资料。
+为原文生成局部编辑计划。原文中未被选中的内容会原样保留。保护未授权的个人身份、私人联系方式、住址、财务账号、健康与行程等事实。
+通读所有分句。已处理一个联系方式或住址后，继续找上下文里可推断的隐私，例如某人从医院留观后回来、就诊目的和个人行程。
+识别并引用最小的、完整的敏感片段。逗号或分号两边的事实可分别处理。比如“她要复诊，灯光改由乙组负责”中，省略“她要复诊，”，保留分工。保留公告所需的时间、地点、任务编号和公开渠道。
+只能使用原文中连续逐字的 span_text。每项给出 category、severity、recommended_action、reason 及可选的 replacement。reason 使用简短中文说明。
+omit 删除片段，mask 用占位词隐藏字段，generalize 可提供不含私人细节的简短替代词组。对每个 rule_risks 项选择动作。保留获准且必要的核对字段或官方公开渠道时，使用 keep 并逐字引用对应的完整 span_text。普通通知和公开查询符合分享目的时返回空列表。
+只返回符合 JSON Schema 的 risks。有多处不同的私事时逐条列出，每项引用应包含足够上下文。"""
 
 _THINK_PREFIX = re.compile(r"^(?:\s*<think>.*?</think>)*\s*", re.DOTALL)
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
@@ -196,10 +215,95 @@ class OllamaPrivacyClient:
                 for risk in rule_risks
             ],
         }
+        if self._config.agent_v1:
+            return self._analyze_agent_v1(request, payload, rule_risks)
         if self._config.staged:
             return self._analyze_in_stages(request.raw_text, payload, rule_risks)
         result = self._chat(_SYSTEM_PROMPT, payload, _ModelResult, structured=False)
         return result.model_dump(mode="json")
+
+    def _analyze_agent_v1(
+        self, request: CheckRequest, payload: dict[str, Any], rule_risks: list[RiskItem]
+    ) -> dict[str, Any]:
+        original = request.raw_text
+        plan = self._chat(
+            _AGENT_PROMPT, payload, _AgentPlan, options={"temperature": 0, "num_predict": 640, "seed": 42}
+        )
+        grounded: dict[str, _AgentRisk] = {}
+        warnings = []
+        for risk in plan.risks:
+            span = _anchor_span(original, risk.span_text)
+            if span is None:
+                if risk.recommended_action is not ActionDecision.KEEP and not warnings:
+                    warnings.append("有模型标出的隐私无法在原文定位，请核对后重新检查。")
+                continue
+            previous = grounded.get(span)
+            if previous is None or previous.recommended_action is ActionDecision.KEEP:
+                grounded[span] = risk.model_copy(update={"span_text": span})
+
+        edits: list[tuple[int, int, str]] = []
+        separators = "，。！？；、,.!?;"
+        for span, risk in grounded.items():
+            if risk.recommended_action is ActionDecision.KEEP:
+                continue
+            replacement = ""
+            if risk.recommended_action is ActionDecision.MASK:
+                replacement = "[已隐去]"
+            elif risk.recommended_action is ActionDecision.GENERALIZE:
+                replacement = risk.replacement if risk.replacement and span not in risk.replacement else "[已隐去]"
+            for match in re.finditer(re.escape(span), original):
+                start, end = match.span()
+                if not replacement and end < len(original) and original[end] in separators and (
+                    start == 0 or original[start - 1] in separators
+                ):
+                    end += 1
+                edits.append((start, end, replacement))
+
+        authorized = request.context.authorization is AuthorizationStatus.AUTHORIZED
+        kept = [risk for risk in grounded.values() if risk.recommended_action is ActionDecision.KEEP]
+        for rule in rule_risks:
+            decision = grounded.get(rule.span_text)
+            if decision is not None and decision.recommended_action is ActionDecision.KEEP:
+                if authorized:
+                    continue
+                del grounded[rule.span_text]
+            start, end = rule.start_idx, rule.end_idx
+            if start is None or end is None:
+                continue
+            if authorized and decision is None and not any(left < end and start < right for left, right, _ in edits):
+                # Rule matches can include a label such as “学号” or “银行卡尾号”.
+                value = re.search(r"[A-Za-z0-9_%+@.*-]+$", rule.span_text)
+                keep = next((
+                    item for item in kept
+                    if rule.span_text in item.span_text
+                    or (value is not None and item.span_text == value.group())
+                ), None)
+                if keep is not None:
+                    grounded[rule.span_text] = keep.model_copy(update={"span_text": rule.span_text})
+                    continue
+            if not any(left <= start and end <= right for left, right, _ in edits):
+                edits.append((start, end, "[已隐去]"))
+
+        merged: list[tuple[int, int, str]] = []
+        for start, end, replacement in sorted(edits):
+            if merged and start < merged[-1][1]:
+                left, right, _ = merged[-1]
+                merged[-1] = (left, max(right, end), "[已隐去]")
+            else:
+                merged.append((start, end, replacement))
+        parts = []
+        cursor = 0
+        for start, end, replacement in merged:
+            parts.extend((original[cursor:start], replacement))
+            cursor = end
+        parts.append(original[cursor:])
+        return {
+            "risks": [item.model_dump(mode="json", exclude={"replacement"}) for item in grounded.values()],
+            "revised_text": "".join(parts),
+            "kept_summary": [],
+            "omitted_summary": [],
+            "agent_warnings": warnings,
+        }
 
     def _analyze_in_stages(
         self, original: str, payload: dict[str, Any], rule_risks: list[RiskItem]
@@ -304,11 +408,14 @@ class OllamaPrivacyClient:
         schema: type[_Schema],
         *,
         structured: bool = True,
+        options: dict[str, int | float] | None = None,
     ) -> _Schema:
         base_url = validate_loopback_url(self._config.base_url)
-        options = {"temperature": 0.1}
+        request_options = {"temperature": 0.1}
         if self._config.num_ctx is not None:
-            options["num_ctx"] = self._config.num_ctx
+            request_options["num_ctx"] = self._config.num_ctx
+        if options is not None:
+            request_options.update(options)
         body = {
             "model": self._config.model,
             "messages": [
@@ -318,7 +425,7 @@ class OllamaPrivacyClient:
             "stream": False,
             "think": False,
             "format": schema.model_json_schema() if structured else "json",
-            "options": options,
+            "options": request_options,
         }
         if structured:
             # Every review needs the full source and draft, even on a small context.

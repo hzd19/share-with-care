@@ -21,6 +21,30 @@ conda run -n share-with-care-4060 python privacy_benchmark/run.py campus --check
 conda run -n share-with-care-4060 python -m pytest -q privacy_benchmark/tests
 ```
 
+### V1 智能体小测评
+
+[V1 用例](data/agent_v1_cases.json) 固定 16 条合成校园消息，覆盖直接标识、健康与行程等隐私、授权保留以及正常内容原样通过。配置和参考数据使用同一模型及用例集。
+
+```powershell
+conda run -n share-with-care-4060 python privacy_benchmark/run.py campus --config privacy_benchmark/config/agent_v1_small.json --run-id agent_v1_next
+```
+
+同样配置加 `--baseline` 可测原单轮流程。每轮上限 540 秒，输出汇总和逐条计分。逐条指标包括复查是否放行、标注片段的残留、必要信息保留和耗时。合格稿需要通过复查，满足应删与应留标注，并按用例要求保留正常原文。
+
+初版在 RTX 4060 Laptop 上使用同一份 Qwen3.5 9B Q4_K_M 和 4,096 token 上下文。逐条表现、失分原因和复测方法见 [V1 测评分析](baselines/agent_v1/README.md) 与 [V1 参考数据](baselines/agent_v1/reference.json)。
+
+| 16 条用例 | 原单轮 | V1 |
+| --- | ---: | ---: |
+| 整轮实测耗时 | 126.0 秒 | 97.5 秒 |
+| 合格稿 | 8/16 | 9/16 |
+| 标注隐私片段仍残留 | 4/25 | 0/25 |
+| 标注必要信息保留 | 49/55 | 44/55 |
+| 无稿件 | 0 | 1 |
+
+这些计数依据固定用例的字面标注和程序复查状态。原样保留的要求同时检查草稿全文。
+
+### 原有测评
+
 直接测评使用本机 Ollama 和当前部署所用的 4,096 token 上下文。默认每套抽 5 条，固定种子为 42，并排除旧试跑用过的原文及重复项。
 
 ```powershell

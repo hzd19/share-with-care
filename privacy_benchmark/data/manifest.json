@@ -82,5 +82,12 @@
     "bytes": 1089,
     "sha256": "9569b31acf50e1cb3f38f47220f2c3a42f533e07e72fe2d18c2871e89098a8c7",
     "supplemental": true
+  },
+  {
+    "id": "agent_v1_cases",
+    "file": "data/agent_v1_cases.json",
+    "source": "10 campus cases and 6 synthetic V1 cases",
+    "bytes": 10297,
+    "sha256": "8c7016fa7a9da04f6ef65276d9c5fc84408a92d73d4ac21db2e9c416ca2c2bd6"
   }
 ]

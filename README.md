@@ -108,9 +108,9 @@ python app/web_ui.py
 
 #### Windows RTX 4060 配置
 
-在安装了 Ollama、`qwen3.5:9b-q4_K_M` 和 `share-with-care-4060` Conda 环境的机器上，从项目目录运行 `./start-local.ps1`，然后在浏览器打开本地界面。脚本使用 4,096 token 上下文和默认的单轮检查。
+在安装了 Ollama、`qwen3.5:9b-q4_K_M` 和 `share-with-care-4060` Conda 环境的机器上，从项目目录运行 `./start-local.ps1`，然后在浏览器打开本地界面。脚本以 4,096 token 上下文启动隐私智能体 V1。
 
-运行 `./start-local.ps1 -Staged` 可以试用分阶段流程，依次判断风险、最小改写和复查隐私残留与必要信息。复查发现问题后会尝试修订一次。待复查稿可以在界面中编辑，点击左箭头重新检查后再确认。
+V1 用模型定位敏感片段，再按原文位置做局部编辑并复扫剩余风险，通过检查后由用户确认。待复查稿可以在界面中编辑，点击左箭头重新检查后再确认。`./start-local.ps1 -Baseline` 启动原单轮流程，`./start-local.ps1 -Staged` 启动分阶段复查。[V1 测评分析](privacy_benchmark/baselines/agent_v1/README.md)
 
 #### V2 飞书企业自建应用机器人启动
 

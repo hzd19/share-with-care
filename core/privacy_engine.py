@@ -94,10 +94,22 @@ class PrivacyEngine:
         }
         residual_risks = self._rule_checker.scan_residual_risks(revised_text, allowed_spans)
 
-        warnings: list[str] = []
+        agent_warnings = result.get("agent_warnings")
+        warnings: list[str] = list(agent_warnings or [])
+        known_residuals = {risk.span_text for risk in residual_risks}
+        if agent_warnings is not None:
+            for risk in risks:
+                if risk.recommended_action is ActionDecision.KEEP or risk.start_idx is None:
+                    continue
+                start = revised_text.find(risk.span_text)
+                if start < 0 or risk.span_text in known_residuals:
+                    continue
+                residual_risks.append(risk.model_copy(update={
+                    "source": "review", "start_idx": start, "end_idx": start + len(risk.span_text)
+                }))
+                known_residuals.add(risk.span_text)
         semantic_review = result.get("semantic_review")
         if semantic_review is not None:
-            known_residuals = {risk.span_text for risk in residual_risks}
             for finding in semantic_review["residual_risks"]:
                 span = finding["span_text"]
                 if span in known_residuals:
@@ -121,6 +133,8 @@ class PrivacyEngine:
         review_passed = not residual_risks and (
             semantic_review is None
             or (bool(revised_text) and not semantic_review["info_loss_warnings"])
+        ) and (
+            agent_warnings is None or (bool(revised_text) and not agent_warnings)
         )
         return CheckResponse(
             status=(

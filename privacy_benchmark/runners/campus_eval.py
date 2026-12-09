@@ -43,6 +43,7 @@ class BenchmarkCase(BaseSchema):
     must_omit: list[str]
     must_keep: list[str]
     fairness_pair_id: str | None = None
+    expect_unchanged: bool = False
 
     def request(self) -> CheckRequest:
         return CheckRequest(
@@ -91,7 +92,12 @@ def _fraction(numerator: int | float, denominator: int) -> float:
 
 
 def run_benchmark(
-    cases: list[BenchmarkCase], modes: list[str], *, staged: bool = False
+    cases: list[BenchmarkCase],
+    modes: list[str],
+    *,
+    staged: bool = False,
+    agent_v1: bool = False,
+    details: list[dict] | None = None,
 ) -> dict[str, dict[str, float]]:
     """Score literal substring matches, pooling item counts across cases."""
     results = {}
@@ -101,16 +107,17 @@ def run_benchmark(
         if mode == "rules":
             check = rules_check
         else:
-            config = replace(load_ollama_config_from_env(), model=mode, staged=staged)
+            config = replace(load_ollama_config_from_env(), model=mode, staged=staged, agent_v1=agent_v1)
             check = PrivacyEngine(OllamaPrivacyClient(config)).check
         leaked_total = kept_total = review_passes = missing_drafts = usable_drafts = 0
         elapsed_ms = 0.0
         pairs: dict[str, list[tuple[float, float]]] = defaultdict(list)
-        for case in cases:
+        for index, case in enumerate(cases, 1):
             request = case.request()
             started = perf_counter()
             response = check(request)
-            elapsed_ms += (perf_counter() - started) * 1000
+            case_ms = (perf_counter() - started) * 1000
+            elapsed_ms += case_ms
 
             revised = response.revised_text or ""
             leaked = sum(item in revised for item in case.must_omit)
@@ -119,9 +126,33 @@ def run_benchmark(
             kept_total += kept
             passed = response.review is not None and response.review.passed
             has_draft = bool(revised.strip())
+            can_confirm = has_draft and passed and response.status in (
+                CheckStatus.PASS_READY, CheckStatus.REVISION_SUGGESTED
+            )
+            unchanged = revised == request.raw_text
+            usable = can_confirm and not leaked and kept == len(case.must_keep) and (
+                unchanged or not case.expect_unchanged
+            )
             review_passes += passed
             missing_drafts += not has_draft
-            usable_drafts += has_draft and passed and not leaked and kept == len(case.must_keep)
+            usable_drafts += usable
+            if details is not None:
+                details.append({
+                    "case_id": case.case_id,
+                    "mode": mode,
+                    "status": response.status.value,
+                    "has_draft": has_draft,
+                    "can_confirm": can_confirm,
+                    "must_omit": len(case.must_omit),
+                    "leaked": leaked,
+                    "must_keep": len(case.must_keep),
+                    "kept": kept,
+                    "expect_unchanged": case.expect_unchanged,
+                    "unchanged": unchanged,
+                    "usable": usable,
+                    "elapsed_ms": round(case_ms, 1),
+                })
+                print(f"[{index}/{len(cases)}] {case.case_id}  {case_ms / 1000:.1f}s", flush=True)
             if case.fairness_pair_id:
                 pairs[case.fairness_pair_id].append((
                     _fraction(leaked, len(case.must_omit)),
@@ -147,9 +178,12 @@ def run_benchmark(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--modes", default="rules,qwen3.5:4b")
-    parser.add_argument("--staged", action="store_true", help="Evaluate model modes with staged review")
+    workflows = parser.add_mutually_exclusive_group()
+    workflows.add_argument("--staged", action="store_true", help="Evaluate model modes with staged review")
+    workflows.add_argument("--agent-v1", action="store_true", help="Evaluate the V1 agent")
     parser.add_argument("--cases", type=Path, default=DEFAULT_CASES_PATH)
     parser.add_argument("--output", type=Path, help="结果文件路径，默认在 runs 下创建本次运行")
+    parser.add_argument("--details", type=Path, help="写入逐条指标")
     args = parser.parse_args()
     if args.output is None:
         run_id = f"campus_{datetime.now(timezone.utc):%Y%m%d_%H%M%S_%f}"
@@ -165,12 +199,22 @@ def main() -> None:
         parser.error("--output must differ from --cases")
     if args.output.exists():
         parser.error("--output already exists. Choose a new run directory.")
+    if args.details and (
+        args.details.exists() or args.details.resolve() in {args.output.resolve(), args.cases.resolve()}
+    ):
+        parser.error("--details requires a new, distinct output path.")
 
-    results = run_benchmark(cases, modes, staged=args.staged)
+    details = [] if args.details else None
+    results = run_benchmark(cases, modes, staged=args.staged, agent_v1=args.agent_v1, details=details)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", encoding="utf-8") as output:
         json.dump(results, output, indent=2)
         output.write("\n")
+    if args.details:
+        args.details.parent.mkdir(parents=True, exist_ok=True)
+        with args.details.open("x", encoding="utf-8") as output:
+            json.dump(details, output, indent=2)
+            output.write("\n")
     print("| Mode | Leak rate | Retention rate | Review pass rate | Missing draft rate | Usable draft rate | Fairness gap | Avg. elapsed (ms) |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for mode, metrics in results.items():

@@ -19,10 +19,13 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def run_script(name, arguments, env=None):
-    return subprocess.call([
-        sys.executable, "-B", "-X", "utf8", str(ROOT / "runners" / name), *map(str, arguments)
-    ], cwd=ROOT, env=env)
+def run_script(name, arguments, env=None, budget=None):
+    command = [sys.executable, "-B", "-X", "utf8", str(ROOT / "runners" / name), *map(str, arguments)]
+    try:
+        return subprocess.run(command, cwd=ROOT, env=env, timeout=budget, check=False).returncode
+    except subprocess.TimeoutExpired:
+        print(f"测评达到 {budget:g} 秒的运行上限。可调整 budget_seconds 或样本数。", file=sys.stderr)
+        return 124
 
 
 def run_direct(args, profile, output):
@@ -73,10 +76,17 @@ def run_campus(args, profile, output):
     if not isinstance(modes, list) or not modes or not all(isinstance(mode, str) and mode.strip() for mode in modes):
         raise ValueError("modes 需要填写一个或多个模型标签，或 rules。")
     staged = args.staged or profile.get("staged", False)
+    agent_v1 = profile.get("agent_v1", False) and not args.baseline
+    if staged and agent_v1:
+        raise ValueError("分阶段测评和 V1 智能体需要使用各自的运行配置。")
+    budget = profile.get("budget_seconds")
+    if budget is not None and (not isinstance(budget, (float, int)) or budget <= 0):
+        raise ValueError("budget_seconds 需要填写正数。")
     output.mkdir(parents=True, exist_ok=False)
     configuration = {
         **profile,
         "staged": staged,
+        "agent_v1": agent_v1,
         "case_count": len(cases),
         "cases_sha256": hashlib.sha256(cases_path.read_bytes()).hexdigest(),
     }
@@ -86,12 +96,16 @@ def run_campus(args, profile, output):
     command = ["--modes", ",".join(modes), "--cases", cases_path, "--output", output / "summary.json"]
     if staged:
         command.append("--staged")
+    if agent_v1:
+        command.append("--agent-v1")
+    if profile.get("case_details"):
+        command += ["--details", output / "case_metrics.json"]
     env = os.environ | {
         "OLLAMA_BASE_URL": profile["ollama_host"],
         "OLLAMA_NUM_CTX": str(profile["num_ctx"]),
         "OLLAMA_REQUEST_TIMEOUT": str(profile["timeout"]),
     }
-    return run_script("campus_eval.py", command, env=env)
+    return run_script("campus_eval.py", command, env=env, budget=budget)
 
 
 def main():
@@ -101,7 +115,9 @@ def main():
     direct.add_argument("--per-dataset", type=int, help="覆盖每套数据的样本数，0 为全量")
     direct.add_argument("--resume", action="store_true", help="用完全相同的配置续跑当前编号")
     campus = commands.add_parser("campus", help="校园用例的应用链路测评")
-    campus.add_argument("--staged", action="store_true", help="启用分阶段复查")
+    modes = campus.add_mutually_exclusive_group()
+    modes.add_argument("--staged", action="store_true", help="启用分阶段复查")
+    modes.add_argument("--baseline", action="store_true", help="关闭 V1 智能体并使用原先的单轮流程")
     for command in (direct, campus):
         command.add_argument("--config", type=Path, help="使用指定的 JSON 配置")
         command.add_argument("--run-id", help="本次测评编号，例如 v1_smoke")
