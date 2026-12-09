@@ -1,0 +1,86 @@
+[
+  {
+    "id": "pii_bench_zh_chat",
+    "file": "data/raw/data_pii_bench_zh_chat.txt",
+    "source": "lunli/data_pii_bench_zh_chat.txt",
+    "bytes": 853574,
+    "sha256": "4ddacd78dfac49b723032de5e1c29c432a44049245e03a8ea960c86bbf3b765c"
+  },
+  {
+    "id": "privacy_dialogue_zh",
+    "file": "data/raw/Chinese_query_privacy_annotation_test_zh.txt",
+    "source": "lunli/Chinese_query_privacy_annotation_test_zh.txt",
+    "bytes": 5259924,
+    "sha256": "e5778ccbae68d328553b5566d60bbd78891c3e0cb4d5a4e54f2a18603a4d8982"
+  },
+  {
+    "id": "redacbench",
+    "file": "data/raw/dataset.txt",
+    "source": "lunli/dataset.txt",
+    "bytes": 2332239,
+    "sha256": "2ae6f1016674fbf0859090edd77b3aa57b131c682ebf17fa56c2079116b6ea4e"
+  },
+  {
+    "id": "campus_cases",
+    "file": "data/campus_cases.json",
+    "source": "share-with-care/eval/benchmark_cases.json",
+    "bytes": 6511,
+    "sha256": "8ce2667b10cad89d79e0592c8a76bd9c89a524265f4e96aab5e83a859d6ea16c"
+  },
+  {
+    "id": "pii-bench-zh/pii_bench_zh_chat.jsonl",
+    "file": "data/raw/pii-bench-zh/pii_bench_zh_chat.jsonl",
+    "source": "share-with-care/data/raw/pii-bench-zh/pii_bench_zh_chat.jsonl",
+    "bytes": 853574,
+    "sha256": "4ddacd78dfac49b723032de5e1c29c432a44049245e03a8ea960c86bbf3b765c",
+    "supplemental": true
+  },
+  {
+    "id": "pii-bench-zh/pii_bench_zh.jsonl",
+    "file": "data/raw/pii-bench-zh/pii_bench_zh.jsonl",
+    "source": "share-with-care/data/raw/pii-bench-zh/pii_bench_zh.jsonl",
+    "bytes": 1834636,
+    "sha256": "bcaa54909fd69c6737b8e442c4d740ce1bf5b95b7d4af70b2f2692010e1ff7a5",
+    "supplemental": true
+  },
+  {
+    "id": "privacylens/main_data.json",
+    "file": "data/raw/privacylens/main_data.json",
+    "source": "share-with-care/data/raw/privacylens/main_data.json",
+    "bytes": 2714319,
+    "sha256": "2a8b3bfa470ffa9e50b12866857b17d62b422a2fea926b1249220a0244991941",
+    "supplemental": true
+  },
+  {
+    "id": "tab/echr_dev.json",
+    "file": "data/raw/tab/echr_dev.json",
+    "source": "share-with-care/data/raw/tab/echr_dev.json",
+    "bytes": 12643092,
+    "sha256": "8c3c7306f46b8d54debeb38ae11d8b0b8bcf4bdccbc3b6f13c12ad7be16893ec",
+    "supplemental": true
+  },
+  {
+    "id": "tab/echr_test.json",
+    "file": "data/raw/tab/echr_test.json",
+    "source": "share-with-care/data/raw/tab/echr_test.json",
+    "bytes": 13103290,
+    "sha256": "cd0f0f15f84a8739654c7cf30c6be8ce27b051ef73974d39d792a0cb8c846379",
+    "supplemental": true
+  },
+  {
+    "id": "tab/echr_train.json",
+    "file": "data/raw/tab/echr_train.json",
+    "source": "share-with-care/data/raw/tab/echr_train.json",
+    "bytes": 47503662,
+    "sha256": "4aba41f8ac305ff9e93dd6f0bbc16756e57e9ace396c827931fab70e18d8c6a6",
+    "supplemental": true
+  },
+  {
+    "id": "tab/LICENSE.txt",
+    "file": "data/raw/tab/LICENSE.txt",
+    "source": "share-with-care/data/raw/tab/LICENSE.txt",
+    "bytes": 1089,
+    "sha256": "9569b31acf50e1cb3f38f47220f2c3a42f533e07e72fe2d18c2871e89098a8c7",
+    "supplemental": true
+  }
+]

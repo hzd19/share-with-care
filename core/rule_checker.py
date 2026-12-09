@@ -10,7 +10,7 @@ _RULES = (
         re.compile(r"(?<![0-9])1[3-9][0-9](?:[0-9]{8}|\*{4}[0-9]{4})(?![0-9])"),
         RiskCategory.DIRECT_IDENTIFIER,
         RiskSeverity.HIGH,
-        ActionDecision.MASK,
+        ActionDecision.OMIT,
         "手机号可用于识别或联系个人。",
     ),
     (
@@ -27,7 +27,7 @@ _RULES = (
         ),
         RiskCategory.DIRECT_IDENTIFIER,
         RiskSeverity.MEDIUM,
-        ActionDecision.MASK,
+        ActionDecision.OMIT,
         "学号可用于关联学生身份。",
     ),
     (
@@ -50,6 +50,27 @@ _RULES = (
         RiskSeverity.MEDIUM,
         ActionDecision.GENERALIZE,
         "具体宿舍或房间可用于定位学生住处。",
+    ),
+    (
+        re.compile(
+            r"\bwx(?:id)?_[A-Za-z0-9_-]{4,}\b"
+            r"|(?:微信号|微信|WeChat)\s*(?:[是为]\s*)?"
+            r"(?:[:：]\s*|(?=[A-Za-z0-9_-]*[0-9_-]))[A-Za-z][A-Za-z0-9_-]{4,}",
+            re.I,
+        ),
+        RiskCategory.DIRECT_IDENTIFIER,
+        RiskSeverity.HIGH,
+        ActionDecision.OMIT,
+        "私人微信号属于个人联系方式，未经授权不应外传。",
+    ),
+    (
+        re.compile(
+            r"(?:银行卡(?:号)?|卡号|建行|工行|农行|中行|招行|尾号)[^\S\r\n]*(?:尾号)?[:：]?\s*[0-9]{4,}"
+        ),
+        RiskCategory.SENSITIVE_ATTRIBUTE,
+        RiskSeverity.HIGH,
+        ActionDecision.OMIT,
+        "银行卡或账户尾号属于敏感财务信息，不应在群通知中公开。",
     ),
 )
 

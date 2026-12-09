@@ -696,7 +696,7 @@ def test_build_demo_config_and_event_wiring(controller):
 
 
 def test_fresh_env_defaults_to_manual_copy_and_loads_examples(monkeypatch, tmp_path):
-    template = Path(__file__).resolve().parents[1] / ".env.example"
+    template = Path(__file__).resolve().parents[2] / ".env.example"
     env_path = tmp_path / ".env"
     env_path.write_bytes(template.read_bytes())
     for key in dotenv_values(env_path):

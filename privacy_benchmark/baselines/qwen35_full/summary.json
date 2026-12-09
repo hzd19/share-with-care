@@ -1,0 +1,98 @@
+{
+  "model": "qwen3.5:9b-q4_K_M",
+  "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+  "options": {
+    "temperature": 0,
+    "seed": 42,
+    "num_ctx": 8192,
+    "num_predict": 2048,
+    "think": false
+  },
+  "per_dataset": 0,
+  "excluded": {
+    "pii_bench_zh_chat": 5,
+    "privacy_dialogue_zh": 5,
+    "redacbench": 10
+  },
+  "stop_reason": null,
+  "datasets": {
+    "pii_bench_zh_chat": {
+      "selected": 2995,
+      "selected_positive": 2995,
+      "processed": 2995,
+      "valid": 2995,
+      "invalid_output": 0,
+      "request_error": 0,
+      "empty_rewrite": 0,
+      "detection": {
+        "tp": 2995,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "false_positive_rate": null
+      },
+      "literal_checks": {
+        "reference_phrases": 7533,
+        "detected_phrases": 7182,
+        "phrases_left_in_rewrite": 18,
+        "exact_phrase_recall": 0.9534,
+        "literal_residue_rate": 0.0024
+      }
+    },
+    "privacy_dialogue_zh": {
+      "selected": 15858,
+      "selected_positive": 5227,
+      "processed": 15858,
+      "valid": 15858,
+      "invalid_output": 0,
+      "request_error": 0,
+      "empty_rewrite": 133,
+      "detection": {
+        "tp": 3268,
+        "fp": 1833,
+        "fn": 1959,
+        "tn": 8798,
+        "precision": 0.6407,
+        "recall": 0.6252,
+        "f1": 0.6328,
+        "false_positive_rate": 0.1724
+      },
+      "literal_checks": {
+        "reference_phrases": 8294,
+        "detected_phrases": 1344,
+        "phrases_left_in_rewrite": 4550,
+        "exact_phrase_recall": 0.162,
+        "literal_residue_rate": 0.5486
+      }
+    },
+    "redacbench": {
+      "selected": 504,
+      "selected_positive": 504,
+      "processed": 504,
+      "valid": 503,
+      "invalid_output": 1,
+      "request_error": 0,
+      "empty_rewrite": 53,
+      "detection": {
+        "tp": 473,
+        "fp": 0,
+        "fn": 30,
+        "tn": 0,
+        "precision": 1.0,
+        "recall": 0.9404,
+        "f1": 0.9693,
+        "false_positive_rate": null
+      },
+      "literal_checks": {
+        "reference_phrases": 0,
+        "detected_phrases": 0,
+        "phrases_left_in_rewrite": 0,
+        "exact_phrase_recall": null,
+        "literal_residue_rate": null
+      }
+    }
+  }
+}

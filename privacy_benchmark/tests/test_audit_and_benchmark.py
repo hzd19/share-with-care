@@ -2,7 +2,6 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import json
-from pathlib import Path
 from unittest.mock import Mock
 
 from pydantic import TypeAdapter
@@ -20,7 +19,7 @@ from core.schemas import (
     SendResult,
     SendStatus,
 )
-from eval import run_benchmark as benchmark
+from privacy_benchmark.runners import campus_eval as benchmark
 from feishu.webhook_sender import FeishuWebhookSender
 
 
@@ -242,7 +241,7 @@ def test_benchmark_rules_and_mocked_models(monkeypatch):
 
 def test_benchmark_cli_writes_only_aggregate_metrics(tmp_path, monkeypatch, capsys):
     path = tmp_path / "nested" / "benchmark.json"
-    cases_path = Path(__file__).with_name("benchmark_cases.json")
+    cases_path = benchmark.DEFAULT_CASES_PATH
     monkeypatch.setattr("sys.argv", [
         "run_benchmark", "--modes", "rules", "--cases", str(cases_path), "--output", str(path)
     ])

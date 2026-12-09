@@ -183,6 +183,24 @@ def test_rule_scan_returns_exact_ordered_spans() -> None:
     assert all(risk.source == "review" for risk in reviewed)
 
 
+@pytest.mark.parametrize(
+    ("text", "spans"),
+    [
+        ("wxid_abc12345", ["wxid_abc12345"]),
+        ("WX_demo_stipend_07", ["WX_demo_stipend_07"]),
+        ("私人微信是 wx_demo_stipend_07", ["微信是 wx_demo_stipend_07"]),
+        ("微信号：alice_99", ["微信号：alice_99"]),
+        ("微信为 zhangsan_99", ["微信为 zhangsan_99"]),
+        ("WeChat alice2025", ["WeChat alice2025"]),
+        ("WeChat: alice", ["WeChat: alice"]),
+        ("微信 Excel", []),
+        ("WeChat Group", []),
+    ],
+)
+def test_rule_scan_wechat_ids(text: str, spans: list[str]) -> None:
+    assert [risk.span_text for risk in scan_text(text)] == spans
+
+
 def test_revision_parses_thinking_and_fenced_json(post: Mock) -> None:
     request = _request(RAW_TEXT + " 学号：AB202612")
     body = _result(REVISED_TEXT, _phone_risk("omit"))

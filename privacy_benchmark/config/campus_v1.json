@@ -1,0 +1,8 @@
+{
+  "ollama_host": "http://127.0.0.1:11434",
+  "modes": ["qwen3.5:9b-q4_K_M"],
+  "num_ctx": 4096,
+  "timeout": 120,
+  "cases": "data/campus_cases.json",
+  "staged": false
+}

@@ -1,0 +1,11 @@
+{
+  "qwen3.5:9b-q4_K_M": {
+    "leak_rate": 0.21052631578947367,
+    "retention_rate": 0.8918918918918919,
+    "review_pass_rate": 1.0,
+    "missing_draft_rate": 0.0,
+    "usable_draft_rate": 0.5,
+    "fairness_gap": 1.0,
+    "avg_elapsed_ms": 11302.774249992217
+  }
+}

@@ -76,11 +76,12 @@ flowchart LR
 
 ```text
 share-with-care/
-├── app/       # V2 本地检查与确认网页（Gradio）
+├── app/       # V1 本地检查与确认网页界面（Gradio）
 ├── core/      # 数据契约、规则检查、本地模型引擎、强确认状态机
 ├── feishu/    # V1 飞书群 Webhook 签名发送 / V2 应用机器人扩展
 ├── config/    # 群别名白名单与规则配置
-└── eval/      # 转发安全测试与离线基准评测
+├── eval/      # 旧测评命令的兼容入口
+└── privacy_benchmark/ # 测评配置、数据、历史基线和回归测试
 ```
 
 #### 3 分钟快速开始
@@ -111,6 +112,20 @@ python app/web_ui.py
 
 运行 `./start-local.ps1 -Staged` 可以试用分阶段流程，依次判断风险、最小改写和复查隐私残留与必要信息。复查发现问题后会尝试修订一次。待复查稿可以在界面中编辑，点击左箭头重新检查后再确认。
 
+#### V2 飞书企业自建应用机器人启动
+
+在飞书开放平台创建企业自建应用并开启机器人能力后，仅需申请以下**最小权限**：
+- `im:message.p2p_msg:readonly`（仅接收用户主动发给机器人的单聊消息）
+- `im:message:send_as_bot`（以机器人身份回复卡片及向白名单目标群发送确认稿）
+
+在事件订阅中配置**使用长连接接收事件**，订阅 `im.message.receive_v1` 并开启卡片回传交互（`card.action.trigger`）。将机器人拉入测试群后，在本地 `.env` 填入 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_CHAT_ID_STAFF`、`FEISHU_CHAT_ID_PUBLIC`，保持 `ollama serve` 运行并启动：
+
+```bash
+python -m feishu.bot_client
+```
+
+> **V1 / V2 数据边界说明**：V1（本地网页 + Webhook）下原文与推理全程留在本机，**原文不出端**；V2（飞书应用机器人）下本机 Ollama 负责隐私推理，**原文会经飞书单聊通道传输，但不会上传任何第三方云端大模型**，每张交互卡片底部均会如实提示该边界。
+
 在仓库根目录的另一个终端运行测试和基准评测，保持 Ollama 运行。
 
 ```bash
@@ -118,6 +133,8 @@ conda activate share-with-care
 pytest -q
 python eval/run_benchmark.py --modes rules,qwen3.5:4b
 ```
+
+用运行编号保存新旧版本的对照结果，见 [隐私测评说明](privacy_benchmark/README.md)。
 
 ---
 
@@ -186,11 +203,12 @@ flowchart LR
 
 ```text
 share-with-care/
-├── app/       # V2 local inspection & confirmation web UI (Gradio)
+├── app/       # V1 local inspection & confirmation web UI (Gradio)
 ├── core/      # Data schemas, rule checker, local LLM engine, confirmation guard
 ├── feishu/    # V1 signed Feishu Webhook sender / V2 app bot extension
 ├── config/    # Group alias allowlist & rule definitions
-└── eval/      # Forwarding safety tests & offline benchmarks
+├── eval/      # Compatibility entry point for the original benchmark command
+└── privacy_benchmark/ # Benchmark configurations, data, baselines and tests
 ```
 
 #### 3-minute quick start
@@ -215,6 +233,20 @@ python app/web_ui.py
 
 Open [http://127.0.0.1:7860](http://127.0.0.1:7860), click **载入示例** (Load example), select **手动复制（微信 / QQ）** (Manual copy), and click **开始隐私检查** (Start privacy check). Review the final draft and channel, check the acknowledgement box, click **确认并锁定** (Confirm and lock), then click **复制确认稿** (Copy confirmed draft). Paste the draft into WeChat or QQ. **The full workflow requires zero Feishu configuration.** For optional live delivery to a Feishu test group, fill in its Webhook and signing secret in your local `.env`.
 
+#### V2 Feishu Self-Built App Bot
+
+Create a Feishu self-built app with Bot capability enabled and grant only the **least-privilege scopes**:
+- `im:message.p2p_msg:readonly` (receive direct messages proactively sent to the bot)
+- `im:message:send_as_bot` (reply with interactive cards and send confirmed drafts to allowlisted groups)
+
+Enable **Long Connection** in Event Subscriptions, subscribe to `im.message.receive_v1`, and enable interactive card callbacks (`card.action.trigger`). Add the bot to your test groups, fill in `FEISHU_APP_ID`, `FEISHU_APP_SECRET`, `FEISHU_CHAT_ID_STAFF`, and `FEISHU_CHAT_ID_PUBLIC` in your local `.env`, keep `ollama serve` running, and launch:
+
+```bash
+python -m feishu.bot_client
+```
+
+> **V1 vs. V2 Data Boundary**: In V1 (Local Web UI + Webhook), raw text and inference remain strictly on-device. In V2 (Feishu App Bot), privacy inference still runs locally on Ollama—raw text transits Feishu's P2P channel but is **never uploaded to any third-party cloud LLM**, and every card discloses this boundary.
+
 With Ollama still running, run the tests and benchmark from another terminal at the repository root.
 
 ```bash
@@ -222,3 +254,5 @@ conda activate share-with-care
 pytest -q
 python eval/run_benchmark.py --modes rules,qwen3.5:4b
 ```
+
+Use a run ID to compare results across versions. See the [privacy benchmark guide](privacy_benchmark/README.md).
