@@ -134,7 +134,7 @@ pytest -q
 python eval/run_benchmark.py --modes rules,qwen3.5:4b
 ```
 
-用运行编号保存新旧版本的对照结果，见 [隐私测评说明](privacy_benchmark/README.md)。
+用运行编号保存新旧版本的对照结果。运行配置和历史结果见 [隐私测评归档](privacy_benchmark/README.md)，也可下载 [HTML 测评报告](privacy_benchmark/report.html) 后离线查看。
 
 ---
 
@@ -255,4 +255,4 @@ pytest -q
 python eval/run_benchmark.py --modes rules,qwen3.5:4b
 ```
 
-Use a run ID to compare results across versions. See the [privacy benchmark guide](privacy_benchmark/README.md).
+Use a run ID to compare results across versions. See the [privacy benchmark archive](privacy_benchmark/README.md) or download the [HTML report](privacy_benchmark/report.html) for offline viewing.

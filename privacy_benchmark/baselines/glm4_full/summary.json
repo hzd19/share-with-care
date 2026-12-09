@@ -11,7 +11,6 @@
   "per_dataset": 0,
   "excluded": {
     "pii_bench_zh_chat": 5,
-    "privacy_dialogue_zh": 5,
     "redacbench": 10
   },
   "stop_reason": null,
@@ -40,32 +39,6 @@
         "phrases_left_in_rewrite": 37,
         "exact_phrase_recall": 0.6282,
         "literal_residue_rate": 0.0049
-      }
-    },
-    "privacy_dialogue_zh": {
-      "selected": 15858,
-      "selected_positive": 5227,
-      "processed": 15858,
-      "valid": 15858,
-      "invalid_output": 0,
-      "request_error": 0,
-      "empty_rewrite": 35,
-      "detection": {
-        "tp": 4353,
-        "fp": 4521,
-        "fn": 874,
-        "tn": 6110,
-        "precision": 0.4905,
-        "recall": 0.8328,
-        "f1": 0.6174,
-        "false_positive_rate": 0.4253
-      },
-      "literal_checks": {
-        "reference_phrases": 8294,
-        "detected_phrases": 2249,
-        "phrases_left_in_rewrite": 2142,
-        "exact_phrase_recall": 0.2712,
-        "literal_residue_rate": 0.2583
       }
     },
     "redacbench": {

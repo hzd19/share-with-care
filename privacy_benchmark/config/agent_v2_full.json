@@ -1,0 +1,15 @@
+{
+  "ollama_host": "http://127.0.0.1:11434",
+  "model": "qwen3.5:9b-q4_K_M",
+  "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+  "agent_v2": true,
+  "num_ctx": 4096,
+  "num_predict": 2048,
+  "timeout": 90,
+  "seed": 42,
+  "per_dataset": 0,
+  "log_every": 100,
+  "data_dir": "data/raw",
+  "expected_cases_sha256": "7588d47a6ffe39cbd0e4e68f41a05a500c230f257b4a8eba6de5fe5baa69d034",
+  "exclude_case_ids": "data/historical_excluded_cases.json"
+}

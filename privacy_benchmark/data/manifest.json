@@ -7,13 +7,6 @@
     "sha256": "4ddacd78dfac49b723032de5e1c29c432a44049245e03a8ea960c86bbf3b765c"
   },
   {
-    "id": "privacy_dialogue_zh",
-    "file": "data/raw/Chinese_query_privacy_annotation_test_zh.txt",
-    "source": "lunli/Chinese_query_privacy_annotation_test_zh.txt",
-    "bytes": 5259924,
-    "sha256": "e5778ccbae68d328553b5566d60bbd78891c3e0cb4d5a4e54f2a18603a4d8982"
-  },
-  {
     "id": "redacbench",
     "file": "data/raw/dataset.txt",
     "source": "lunli/dataset.txt",

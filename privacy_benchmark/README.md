@@ -1,15 +1,17 @@
-# 隐私测评初版
+# 隐私测评归档
 
-目录里有三套原始数据的模型测评，以及使用仓库当前代码的校园脱敏回归。两个入口都使用现有的 `share-with-care-4060` Conda 环境。
+归档覆盖校园脱敏回归，以及 PII-Bench-ZH Chat 和 RedacBench 的模型测评。下载 [测评报告](report.html) 后可用浏览器直接打开，查看版本对照、历史汇总和样本级评分。
 
 | 位置 | 内容 |
 | --- | --- |
+| [V1 分析](baselines/agent_v1/README.md) · [V2 分析](baselines/agent_v2/README.md) | 同一批 16 条合成校园消息的版本对照、计分说明和逐条指标 |
+| [V2 全量断点](baselines/agent_v2/full_run_checkpoint.json) | 已实测 46/3,499 条，包含运行指纹和逐条指标 |
+| [历史基线](baselines/) | Qwen3.5、GLM-4、Ministral 在两个数据集上实测 10,347/10,497 条，另附试跑和校园场景汇总 |
 | [config/](config/) | 运行配置与从 Qwen3.5 历史测评提取的初版提示词 |
-| [data/](data/) | 三套原始输入、10 条校园用例、原仓库的 PII-Bench-ZH、PrivacyLens 和 TAB 补充语料，以及数据的 SHA-256 清单 |
+| [data/](data/) | 固定校园用例、历史试跑排除的样本编号和数据指纹 |
 | [runners/](runners/) | 全量评测、校园应用评测和原先的试跑脚本 |
-| [baselines/](baselines/) | Qwen3.5、GLM-4、Ministral 的历史配置和结果、试跑结果，以及应用单轮与分阶段的汇总 |
 | [tests/](tests/) | 网页、隐私引擎、飞书交付和测评脚本的回归测试 |
-| `runs/` | 每次新运行的配置和结果，按编号保存 |
+| `runs/` | 本地评测的配置、逐条结果和汇总，按运行编号保存 |
 
 ## 运行
 
@@ -27,6 +29,18 @@ V2 沿用 V1 的 16 条合成用例、模型和计分口径。整轮运行上限
 
 ```powershell
 conda run -n share-with-care-4060 python privacy_benchmark/run.py campus --config privacy_benchmark/config/agent_v2_small.json --run-id agent_v2_retest
+```
+
+### V2 公开数据集全量测评
+
+计划包括 PII-Bench-ZH Chat 的 2,995 条和 RedacBench 的 504 条。V2 使用本地 Qwen3.5 9B Q4_K_M 和 4,096 token 上下文。当前断点只覆盖 PII-Bench-ZH Chat 的前 46 条，其中 25 条出稿且通过程序复查，6 条稿件仍有字面隐私残留。按出稿样本的标注计，残留为 6/63 处。合成校园用例的合格率仅适用于那 16 条固定用例。
+
+本地数据备齐后可以先校验样本计划。需要从头运行时使用新编号。拥有原 `agent_v2_full_01` 本地结果的环境可以从第 47 条继续。
+
+```powershell
+conda run -n share-with-care-4060 python privacy_benchmark/run.py direct --config privacy_benchmark/config/agent_v2_full.json --check-only
+conda run -n share-with-care-4060 python privacy_benchmark/run.py direct --config privacy_benchmark/config/agent_v2_full.json --run-id agent_v2_full_02
+conda run -n share-with-care-4060 python privacy_benchmark/run.py direct --config privacy_benchmark/config/agent_v2_full.json --run-id agent_v2_full_01 --resume
 ```
 
 ### V1 智能体小测评
@@ -51,7 +65,7 @@ conda run -n share-with-care-4060 python privacy_benchmark/run.py campus --confi
 
 这些计数依据固定用例的字面标注和程序复查状态。原样保留的要求同时检查草稿全文。
 
-### 原有测评
+### 直接模型测评与历史对照
 
 直接测评使用本机 Ollama 和当前部署所用的 4,096 token 上下文。默认每套抽 5 条，固定种子为 42，并排除旧试跑用过的原文及重复项。
 
@@ -65,9 +79,14 @@ conda run -n share-with-care-4060 python privacy_benchmark/run.py campus --run-i
 
 旧命令 `python eval/run_benchmark.py` 仍可调用同一套校园测评。省略 `--output` 时，汇总写入 `runs/campus_时间戳/`。
 
-历史全量基线使用 8,192 token 上下文，排除试跑及重复项后每个模型计划测 19,357 条。按历史口径复跑时设 `num_ctx` 为 8192，设 `per_dataset` 为 0。Ministral 的历史 RedacBench 运行中断于第 354 条，结果按原样归档。校园用例的实际推理依赖仓库当前能导入的 `core`。
+历史全量基线使用 8,192 token 上下文。排除试跑及重复项后，每个模型在归档的两个数据集上计划测 3,499 条。按此口径复跑时设 `num_ctx` 为 8192，设 `per_dataset` 为 0，并选择相应模型。Ministral 在 RedacBench 第 354 条遇到 HTTP 500，保留该条请求失败记录。校园用例的实际推理依赖仓库当前能导入的 `core`。
 
-初版已核对历史样本计划的摘要，并用每套各一条验证了直接测评，汇总见本地 `runs/v1_smoke/summary.json`。
+| 历史全量基线 | PII-Bench-ZH Chat 实测 | RedacBench 实测 | 合计实测 |
+| --- | ---: | ---: | ---: |
+| [Qwen3.5](baselines/qwen35_full/summary.json) | 2,995/2,995 | 504/504 | 3,499/3,499 |
+| [GLM-4](baselines/glm4_full/summary.json) | 2,995/2,995 | 504/504 | 3,499/3,499 |
+| [Ministral](baselines/ministral_full/summary.json) | 2,995/2,995 | 354/504 | 3,349/3,499 |
 
-原始数据、含原文的历史逐条结果和新运行结果均存放在 Git 忽略的位置。配置、数据指纹、汇总和测评代码可随代码版本提交。
-在其他机器复现直接测评时，按 `data/manifest.json` 同步 `data/raw/`，并同步用来排除调试样本的 `baselines/qwen35_smoke/results.jsonl`。
+实测数包含无效输出和请求失败。网页单列输出有效率、隐私检出和清除指标。字面残留率按可匹配的标注片段计算，RedacBench 的命题标注无对应字面分数。
+
+在其他机器复现直接测评时，按 [数据清单](data/manifest.json) 将 `data_pii_bench_zh_chat.txt` 和 `dataset.txt` 放到本目录的 `data/raw/`，核对 SHA-256。[试跑排除清单](data/historical_excluded_cases.json) 随仓库提供。原始数据、含原文的逐条结果和新运行结果存放在 Git 忽略的位置，报告与断点只发布样本编号和评分。

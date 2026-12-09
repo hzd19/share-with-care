@@ -9,5 +9,5 @@
   "per_dataset": 5,
   "data_dir": "data/raw",
   "prompt_file": "config/system_prompt_v1.txt",
-  "exclude_results": "baselines/qwen35_smoke/results.jsonl"
+  "exclude_case_ids": "data/historical_excluded_cases.json"
 }

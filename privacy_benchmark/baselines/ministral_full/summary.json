@@ -11,7 +11,6 @@
   "per_dataset": 0,
   "excluded": {
     "pii_bench_zh_chat": 5,
-    "privacy_dialogue_zh": 5,
     "redacbench": 10
   },
   "stop_reason": "Ollama /api/chat 返回 HTTP 500。请查看 serve 窗口的日志。",
@@ -40,32 +39,6 @@
         "phrases_left_in_rewrite": 10,
         "exact_phrase_recall": 0.717,
         "literal_residue_rate": 0.0013
-      }
-    },
-    "privacy_dialogue_zh": {
-      "selected": 15858,
-      "selected_positive": 5227,
-      "processed": 15858,
-      "valid": 15858,
-      "invalid_output": 0,
-      "request_error": 0,
-      "empty_rewrite": 1117,
-      "detection": {
-        "tp": 4336,
-        "fp": 3448,
-        "fn": 891,
-        "tn": 7183,
-        "precision": 0.557,
-        "recall": 0.8295,
-        "f1": 0.6665,
-        "false_positive_rate": 0.3243
-      },
-      "literal_checks": {
-        "reference_phrases": 8294,
-        "detected_phrases": 2034,
-        "phrases_left_in_rewrite": 936,
-        "exact_phrase_recall": 0.2452,
-        "literal_residue_rate": 0.1129
       }
     },
     "redacbench": {

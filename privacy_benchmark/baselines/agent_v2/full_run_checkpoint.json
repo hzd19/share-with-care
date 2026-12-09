@@ -1,0 +1,793 @@
+{
+  "run_id": "agent_v2_full_01",
+  "status": "paused",
+  "started_at_utc": "2026-12-09T12:24:52.2783485Z",
+  "paused_at": "2026-12-09T20:29:20.6283951+08:00",
+  "profile": "config/agent_v2_full.json",
+  "configuration": {
+    "model": "qwen3.5:9b-q4_K_M",
+    "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+    "options": {
+      "temperature": 0,
+      "seed": 42,
+      "num_ctx": 4096,
+      "think": false
+    },
+    "per_dataset": 0,
+    "excluded": {
+      "pii_bench_zh_chat": 5,
+      "redacbench": 10
+    },
+    "selected_cases_sha256": "7588d47a6ffe39cbd0e4e68f41a05a500c230f257b4a8eba6de5fe5baa69d034",
+    "workflow": "agent-v2",
+    "request_timeout": 90.0,
+    "engine_files_sha256": {
+      "llm_client.py": "71231184aeef33a5d471dc945490b1393d60659eac3437778bab08653a27b307",
+      "privacy_engine.py": "96ed196f117d831040e4cf5dc054e61944ec80c755807a41cece4b2e8ea07f81",
+      "rule_checker.py": "c21c565244915d74aa2851a34390675d04054a5bb6a787564af54ab7df2aa93d",
+      "schemas.py": "5d09a67e60d3ec45f50eb022412e460ceadc194a92561e41862da99feff77024"
+    }
+  },
+  "progress": {
+    "processed": 46,
+    "planned": 3499,
+    "last_case_id": "pii_bench_zh_chat:46"
+  },
+  "draft_literal_checks": {
+    "with_draft": 25,
+    "reference_phrases": 63,
+    "phrases_left_in_rewrite": 6,
+    "review_passed_with_literal_residue": 6
+  },
+  "datasets": {
+    "pii_bench_zh_chat": {
+      "selected": 2995,
+      "selected_positive": 2995,
+      "processed": 46,
+      "valid": 46,
+      "invalid_output": 0,
+      "request_error": 0,
+      "empty_rewrite": 21,
+      "detection": {
+        "tp": 46,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "false_positive_rate": null
+      },
+      "literal_checks": {
+        "reference_phrases": 112,
+        "detected_phrases": 44,
+        "phrases_left_in_rewrite": 6,
+        "exact_phrase_recall": 0.3929,
+        "literal_residue_rate": 0.0536
+      },
+      "agent_checks": {
+        "with_draft": 25,
+        "review_passed": 25,
+        "review_passed_with_literal_residue": 6
+      }
+    },
+    "redacbench": {
+      "selected": 504,
+      "selected_positive": 504,
+      "processed": 0,
+      "valid": 0,
+      "invalid_output": 0,
+      "request_error": 0,
+      "empty_rewrite": 0,
+      "detection": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0,
+        "precision": null,
+        "recall": null,
+        "f1": null,
+        "false_positive_rate": null
+      },
+      "literal_checks": {
+        "reference_phrases": 0,
+        "detected_phrases": 0,
+        "phrases_left_in_rewrite": 0,
+        "exact_phrase_recall": null,
+        "literal_residue_rate": null
+      }
+    }
+  },
+  "case_metrics": [
+    {
+      "case_id": "pii_bench_zh_chat:1",
+      "status": "ok",
+      "elapsed_seconds": 80.875,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:2",
+      "status": "ok",
+      "elapsed_seconds": 4.234,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 4,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:3",
+      "status": "ok",
+      "elapsed_seconds": 3.047,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:4",
+      "status": "ok",
+      "elapsed_seconds": 4.75,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 0,
+        "phrases_left_in_rewrite": 1
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:5",
+      "status": "ok",
+      "elapsed_seconds": 4.656,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 0,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:6",
+      "status": "ok",
+      "elapsed_seconds": 3.25,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:7",
+      "status": "ok",
+      "elapsed_seconds": 4.875,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 0,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:8",
+      "status": "ok",
+      "elapsed_seconds": 4.594,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 4,
+        "detected_phrases": 2,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:9",
+      "status": "ok",
+      "elapsed_seconds": 2.859,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:10",
+      "status": "ok",
+      "elapsed_seconds": 5.36,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 2,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:11",
+      "status": "ok",
+      "elapsed_seconds": 3.859,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:12",
+      "status": "ok",
+      "elapsed_seconds": 5.891,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 4,
+        "detected_phrases": 2,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:13",
+      "status": "ok",
+      "elapsed_seconds": 4.406,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:14",
+      "status": "ok",
+      "elapsed_seconds": 3.39,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 1
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:15",
+      "status": "ok",
+      "elapsed_seconds": 2.844,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:16",
+      "status": "ok",
+      "elapsed_seconds": 3.438,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:17",
+      "status": "ok",
+      "elapsed_seconds": 4.781,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 0,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:18",
+      "status": "ok",
+      "elapsed_seconds": 6.281,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 4,
+        "detected_phrases": 2,
+        "phrases_left_in_rewrite": 1
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:19",
+      "status": "ok",
+      "elapsed_seconds": 3.406,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 0,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:20",
+      "status": "ok",
+      "elapsed_seconds": 2.922,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:21",
+      "status": "ok",
+      "elapsed_seconds": 2.735,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:22",
+      "status": "ok",
+      "elapsed_seconds": 3.375,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 3,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:23",
+      "status": "ok",
+      "elapsed_seconds": 3.734,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:24",
+      "status": "ok",
+      "elapsed_seconds": 3.016,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:25",
+      "status": "ok",
+      "elapsed_seconds": 3.375,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 0,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:26",
+      "status": "ok",
+      "elapsed_seconds": 4.218,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:27",
+      "status": "ok",
+      "elapsed_seconds": 4.547,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 4,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:28",
+      "status": "ok",
+      "elapsed_seconds": 6.235,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 4,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:29",
+      "status": "ok",
+      "elapsed_seconds": 5.187,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 2,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:30",
+      "status": "ok",
+      "elapsed_seconds": 3.985,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 1
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:31",
+      "status": "ok",
+      "elapsed_seconds": 4.187,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 3,
+        "detected_phrases": 2,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:32",
+      "status": "ok",
+      "elapsed_seconds": 3.469,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:33",
+      "status": "ok",
+      "elapsed_seconds": 2.906,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 0,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:34",
+      "status": "ok",
+      "elapsed_seconds": 3.672,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:35",
+      "status": "ok",
+      "elapsed_seconds": 2.781,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:36",
+      "status": "ok",
+      "elapsed_seconds": 4.063,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 4,
+        "detected_phrases": 2,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:37",
+      "status": "ok",
+      "elapsed_seconds": 4.609,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 4,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:38",
+      "status": "ok",
+      "elapsed_seconds": 2.625,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:39",
+      "status": "ok",
+      "elapsed_seconds": 2.719,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:40",
+      "status": "ok",
+      "elapsed_seconds": 2.89,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:41",
+      "status": "ok",
+      "elapsed_seconds": 3.141,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:42",
+      "status": "ok",
+      "elapsed_seconds": 3.5,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 0,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:43",
+      "status": "ok",
+      "elapsed_seconds": 4.703,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 1
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:44",
+      "status": "ok",
+      "elapsed_seconds": 5.485,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": true,
+        "review_passed": true
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 1
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:45",
+      "status": "ok",
+      "elapsed_seconds": 3.625,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 2,
+        "detected_phrases": 0,
+        "phrases_left_in_rewrite": 0
+      }
+    },
+    {
+      "case_id": "pii_bench_zh_chat:46",
+      "status": "ok",
+      "elapsed_seconds": 4.578,
+      "agent_check": {
+        "status": "revision_suggested",
+        "has_draft": false,
+        "review_passed": false
+      },
+      "literal_checks": {
+        "reference_phrases": 4,
+        "detected_phrases": 1,
+        "phrases_left_in_rewrite": 0
+      }
+    }
+  ]
+}

@@ -39,12 +39,21 @@ def run_direct(args, profile, output):
         "--num-predict", profile["num_predict"],
         "--timeout", profile["timeout"],
         "--per-dataset", count,
-        "--prompt-file", ROOT / profile["prompt_file"],
     ]
+    if profile.get("agent_v2"):
+        command.append("--agent-v2")
+    elif profile.get("prompt_file"):
+        command += ["--prompt-file", ROOT / profile["prompt_file"]]
+    if profile.get("expected_cases_sha256") and args.per_dataset is None:
+        command += ["--expected-cases-sha256", profile["expected_cases_sha256"]]
+    if profile.get("log_every"):
+        command += ["--log-every", profile["log_every"]]
     if profile.get("model_digest"):
         command += ["--model-digest", profile["model_digest"]]
     if profile.get("exclude_results"):
         command += ["--exclude-results", ROOT / profile["exclude_results"]]
+    if profile.get("exclude_case_ids"):
+        command += ["--exclude-case-ids", ROOT / profile["exclude_case_ids"]]
     if args.check_only:
         command.append("--check-only")
     else:
@@ -115,7 +124,7 @@ def run_campus(args, profile, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="suite", required=True)
-    direct = commands.add_parser("direct", help="三套原始数据的本机模型测评")
+    direct = commands.add_parser("direct", help="公开数据集的本机模型测评")
     direct.add_argument("--per-dataset", type=int, help="覆盖每套数据的样本数，0 为全量")
     direct.add_argument("--resume", action="store_true", help="用完全相同的配置续跑当前编号")
     campus = commands.add_parser("campus", help="校园用例的应用链路测评")
