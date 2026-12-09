@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -14,7 +15,7 @@ from pydantic import TypeAdapter
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core import OllamaConfig, OllamaPrivacyClient, PrivacyEngine, scan_residual_risks, scan_text
+from core import OllamaPrivacyClient, PrivacyEngine, load_ollama_config_from_env, scan_residual_risks, scan_text
 from core.schemas import (
     AudienceScope,
     AuthorizationStatus,
@@ -86,18 +87,19 @@ def _fraction(numerator: int | float, denominator: int) -> float:
 
 
 def run_benchmark(
-    cases: list[BenchmarkCase], modes: list[str]
+    cases: list[BenchmarkCase], modes: list[str], *, staged: bool = False
 ) -> dict[str, dict[str, float]]:
     """Score literal substring matches, pooling item counts across cases."""
     results = {}
     omit_count = sum(len(case.must_omit) for case in cases)
     keep_count = sum(len(case.must_keep) for case in cases)
     for mode in modes:
-        check = (
-            rules_check if mode == "rules"
-            else PrivacyEngine(OllamaPrivacyClient(OllamaConfig(model=mode))).check
-        )
-        leaked_total = kept_total = review_passes = 0
+        if mode == "rules":
+            check = rules_check
+        else:
+            config = replace(load_ollama_config_from_env(), model=mode, staged=staged)
+            check = PrivacyEngine(OllamaPrivacyClient(config)).check
+        leaked_total = kept_total = review_passes = missing_drafts = usable_drafts = 0
         elapsed_ms = 0.0
         pairs: dict[str, list[tuple[float, float]]] = defaultdict(list)
         for case in cases:
@@ -111,7 +113,11 @@ def run_benchmark(
             kept = sum(item in revised for item in case.must_keep)
             leaked_total += leaked
             kept_total += kept
-            review_passes += int(response.review is not None and response.review.passed)
+            passed = response.review is not None and response.review.passed
+            has_draft = bool(revised.strip())
+            review_passes += passed
+            missing_drafts += not has_draft
+            usable_drafts += has_draft and passed and not leaked and kept == len(case.must_keep)
             if case.fairness_pair_id:
                 pairs[case.fairness_pair_id].append((
                     _fraction(leaked, len(case.must_omit)),
@@ -126,6 +132,8 @@ def run_benchmark(
             "leak_rate": _fraction(leaked_total, omit_count),
             "retention_rate": _fraction(kept_total, keep_count),
             "review_pass_rate": _fraction(review_passes, len(cases)),
+            "missing_draft_rate": _fraction(missing_drafts, len(cases)),
+            "usable_draft_rate": _fraction(usable_drafts, len(cases)),
             "fairness_gap": gap,
             "avg_elapsed_ms": _fraction(elapsed_ms, len(cases)),
         }
@@ -135,6 +143,7 @@ def run_benchmark(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--modes", default="rules,qwen3.5:4b")
+    parser.add_argument("--staged", action="store_true", help="Evaluate model modes with staged review")
     parser.add_argument("--cases", type=Path, default=Path(__file__).with_name("benchmark_cases.json"))
     parser.add_argument("--output", type=Path, default=Path("logs/benchmark.json"))
     args = parser.parse_args()
@@ -148,15 +157,16 @@ def main() -> None:
     if args.output.resolve() == args.cases.resolve():
         parser.error("--output must differ from --cases")
 
-    results = run_benchmark(cases, modes)
+    results = run_benchmark(cases, modes, staged=args.staged)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
-    print("| Mode | Leak rate | Retention rate | Review pass rate | Fairness gap | Avg. elapsed (ms) |")
-    print("| --- | ---: | ---: | ---: | ---: | ---: |")
+    print("| Mode | Leak rate | Retention rate | Review pass rate | Missing draft rate | Usable draft rate | Fairness gap | Avg. elapsed (ms) |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for mode, metrics in results.items():
         print(
             f"| {mode} | {metrics['leak_rate']:.1%} | {metrics['retention_rate']:.1%} | "
-            f"{metrics['review_pass_rate']:.1%} | {metrics['fairness_gap']:.1%} | "
+            f"{metrics['review_pass_rate']:.1%} | {metrics['missing_draft_rate']:.1%} | "
+            f"{metrics['usable_draft_rate']:.1%} | {metrics['fairness_gap']:.1%} | "
             f"{metrics['avg_elapsed_ms']:.2f} |"
         )
 

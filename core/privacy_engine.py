@@ -95,17 +95,37 @@ class PrivacyEngine:
         residual_risks = self._rule_checker.scan_residual_risks(revised_text, allowed_spans)
 
         warnings: list[str] = []
-        if not revised_text:
+        semantic_review = result.get("semantic_review")
+        if semantic_review is not None:
+            known_residuals = {risk.span_text for risk in residual_risks}
+            for finding in semantic_review["residual_risks"]:
+                span = finding["span_text"]
+                if span in known_residuals:
+                    continue
+                start = revised_text.index(span)
+                residual_risks.append(RiskItem(
+                    **{key: value for key, value in finding.items() if key != "original_span"},
+                    source="review",
+                    start_idx=start,
+                    end_idx=start + len(span),
+                ))
+                known_residuals.add(span)
+            warnings.extend(semantic_review["info_loss_warnings"])
+        elif not revised_text:
             warnings.append("修改稿为空，请确认是否遗漏必要信息。")
         if set(_TIME_ANCHORS.findall(raw_text)) - set(_TIME_ANCHORS.findall(revised_text)):
             warnings.append("修改稿可能遗漏原文中的日期或时间，请核对。")
 
         unchanged = revised_text == raw_text.strip()
         needs_revision = any(risk.recommended_action is not ActionDecision.KEEP for risk in risks)
+        review_passed = not residual_risks and (
+            semantic_review is None
+            or (bool(revised_text) and not semantic_review["info_loss_warnings"])
+        )
         return CheckResponse(
             status=(
                 CheckStatus.PASS_READY
-                if unchanged and not needs_revision
+                if unchanged and not needs_revision and review_passed
                 else CheckStatus.REVISION_SUGGESTED
             ),
             risks=risks,
@@ -113,7 +133,8 @@ class PrivacyEngine:
             kept_summary=result["kept_summary"],
             omitted_summary=result["omitted_summary"],
             review=ReviewReport(
-                passed=not residual_risks,
+                passed=review_passed,
+                semantic_checked=semantic_review is not None and bool(revised_text),
                 residual_risks=residual_risks,
                 info_loss_warnings=warnings,
             ),

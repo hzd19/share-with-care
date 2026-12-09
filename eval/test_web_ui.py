@@ -102,7 +102,7 @@ def test_example_populates_text_and_context(controller, name, scope, authorizati
         (CheckResponse(status=CheckStatus.PASS_READY, revised_text=FINAL), "复查未通过"),
     ],
 )
-def test_unsendable_check_clears_previous_draft(controller, response, heading):
+def test_unsendable_check_revokes_previous_draft(controller, response, heading):
     state = controller.new_state()
     check(controller, state)
     controller.confirm(state, FINAL, "public", True)
@@ -115,7 +115,8 @@ def test_unsendable_check_clears_previous_draft(controller, response, heading):
     assert state.check_status[0] == heading
     assert heading not in state.result_html
     assert not state.checking
-    assert state.final_text == ""
+    assert state.final_text == (FINAL if response.review is not None else "")
+    assert state.draft_id is None
     assert not state.can_confirm and not state.can_send and not state.user_acknowledged
     assert state.confirm_token is None
     for forbidden in ("<script>", "Traceback", WEBHOOK, SECRET):
@@ -280,6 +281,28 @@ def test_annotated_original_switches_back_to_editor_and_revokes_confirmation(
             SendRequest(token_id=token.token_id, final_text=FINAL,
                         target_group_alias=MANUAL_COPY, channel=ChannelType.MANUAL_COPY),
         )
+
+
+def test_unapproved_draft_can_be_edited_and_is_locked_until_rechecked(controller, check_events):
+    state, start, finish, actions, invoke = check_events
+    context = ("通知交接安排", AudienceScope.PUBLIC_GROUP, AuthorizationStatus.UNAUTHORIZED, MANUAL_COPY)
+    response = controller.engine.check.return_value
+    response.review.passed = False
+    *_, revision = invoke(start, FINAL, *context)
+    result = invoke(finish, revision)
+    assert result[2]["value"] == FINAL and result[2]["interactive"]
+    assert result[2]["label"] == "待复查稿"
+    assert not result[4]["interactive"] and not result[5]["interactive"]
+    assert result[8]["interactive"]
+    assert state.draft_id is None and not state.can_confirm
+
+    edited = FINAL + " 请在群里确认。"
+    response.review.passed = True
+    response.revised_text = edited
+    _, revision, *_ = invoke(actions["←"], edited, *context)
+    invoke(actions["recheck_finish"], revision)
+    assert state.final_text == edited and state.can_confirm
+    assert controller.engine.check.call_args.args[0].raw_text == edited
 
 
 def test_recheck_final_uses_edited_draft_and_revokes_previous_token(controller, check_events):

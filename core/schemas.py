@@ -180,6 +180,7 @@ class ReviewReport(BaseSchema):
     """第 3 步“修改与复查”的校验报告：防隐私残留 + 防过度删减。"""
 
     passed: bool = Field(..., description="复查是否通过")
+    semantic_checked: bool = Field(default=False, description="修改稿是否经过语义复查")
     residual_risks: list[RiskItem] = Field(
         default_factory=list, description="修改稿中仍残留的隐私风险"
     )

@@ -255,5 +255,6 @@ def test_benchmark_cli_writes_only_aggregate_metrics(tmp_path, monkeypatch, caps
         assert case.raw_text not in payload
         assert case.case_id not in payload
     assert set(json.loads(payload)["rules"]) == {
-        "leak_rate", "retention_rate", "review_pass_rate", "fairness_gap", "avg_elapsed_ms",
+        "leak_rate", "retention_rate", "review_pass_rate", "missing_draft_rate",
+        "usable_draft_rate", "fairness_gap", "avg_elapsed_ms",
     }

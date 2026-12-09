@@ -74,17 +74,33 @@ def _respond(post: Mock, content: str, status_code: int = 200) -> None:
     post.return_value = response
 
 
+def _stage_responses(post: Mock, *contents: dict[str, Any]) -> None:
+    responses = []
+    for content in contents:
+        _respond(post, json.dumps(content))
+        responses.append(post.return_value)
+    post.side_effect = responses
+
+
 def test_ollama_config_loads_dotenv_and_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     load = Mock()
     monkeypatch.setattr("core.llm_client.load_dotenv", load)
     monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
     monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+    monkeypatch.delenv("OLLAMA_STAGED", raising=False)
+    monkeypatch.delenv("OLLAMA_NUM_CTX", raising=False)
+    monkeypatch.delenv("OLLAMA_REQUEST_TIMEOUT", raising=False)
     assert load_ollama_config_from_env() == OllamaConfig()
     load.assert_called_once_with()
 
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:12345")
     monkeypatch.setenv("OLLAMA_MODEL", "test-model")
-    assert load_ollama_config_from_env() == OllamaConfig("http://localhost:12345", "test-model")
+    monkeypatch.setenv("OLLAMA_STAGED", "true")
+    monkeypatch.setenv("OLLAMA_NUM_CTX", "4096")
+    monkeypatch.setenv("OLLAMA_REQUEST_TIMEOUT", "120")
+    assert load_ollama_config_from_env() == OllamaConfig(
+        "http://localhost:12345", "test-model", staged=True, num_ctx=4096, request_timeout=120
+    )
 
 
 @pytest.mark.parametrize("base_url", [
@@ -293,3 +309,71 @@ def test_ollama_error_fails_closed(
     assert result.revised_text is result.review is result.draft_content_hash is None
     assert result.error_message and RAW_TEXT not in result.error_message
     assert RAW_TEXT not in caplog.text
+
+
+def test_staged_review_recovers_a_missed_fact_and_binds_the_checked_text(post: Mock) -> None:
+    original = "周五开项目会。同学刚做完手术，不能出席。"
+    revised = "周五开项目会。一位同学不能出席。"
+    finding = {
+        "span_text": "刚做完 手术",
+        "original_span": "刚做完 手术",
+        "category": "sensitive_attribute",
+        "severity": "high",
+        "recommended_action": "omit",
+        "reason": "分享会议安排无需披露他人的病情。",
+    }
+    _stage_responses(
+        post,
+        {"risks": [], "keep_spans": ["周五开项目会"]},
+        {"residual_risks": [finding], "info_loss_warnings": []},
+        {"revised_text": revised, "kept_summary": ["会议安排"], "omitted_summary": ["健康信息"]},
+        {"residual_risks": [], "info_loss_warnings": []},
+    )
+    result = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(staged=True, num_ctx=4096))).check(
+        _request(original)
+    )
+    assert result.status is CheckStatus.REVISION_SUGGESTED
+    assert result.revised_text == revised
+    assert result.review is not None and result.review.semantic_checked and result.review.passed
+    assert [risk.span_text for risk in result.risks] == ["刚做完手术"]
+    assert post.call_count == 4
+    first_review = post.call_args_list[1].kwargs["json"]
+    assert first_review["options"]["num_ctx"] == 4096
+    assert json.loads(first_review["messages"][1]["content"])["revised_text"] == original
+
+    manager = ConfirmationManager({"course"})
+    manager.register_draft(result)
+    confirmation = ConfirmRequest(
+        draft_id=result.draft_id, final_text=revised,
+        target_group_alias="course", user_acknowledged=True,
+    )
+    token = manager.confirm(confirmation)
+    assert token.matches(revised, "course")
+    with pytest.raises(ConfirmationError, match="重新检查最终稿"):
+        manager.confirm(confirmation.model_copy(update={"final_text": revised + "请准时。"}))
+
+
+def test_staged_review_blocks_persistent_loss_of_required_information(post: Mock) -> None:
+    assessment = {
+        "risks": [{**_phone_risk("omit"), "span_text": "138 1234 5678"}],
+        "keep_spans": ["12月6日14:30"],
+    }
+    incomplete = {"revised_text": "请集合。", "kept_summary": [], "omitted_summary": ["电话"]}
+    warning = {"residual_risks": [], "info_loss_warnings": ["缺少集合日期和时刻。"]}
+    _stage_responses(post, assessment, incomplete, warning, incomplete, warning)
+    result = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(staged=True))).check(_request())
+    assert post.call_count == 5
+    assert result.review is not None and not result.review.passed
+    assert result.risks[0].span_text == PHONE
+    assert "缺少集合日期和时刻。" in result.review.info_loss_warnings
+
+
+def test_staged_keeps_safe_original_then_reviews_it(post: Mock) -> None:
+    original = "周五下午三点开会。"
+    _stage_responses(
+        post, {"risks": [], "keep_spans": [original]}, {"residual_risks": [], "info_loss_warnings": []}
+    )
+    result = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(staged=True))).check(_request(original))
+    assert post.call_count == 2
+    assert result.status is CheckStatus.PASS_READY and result.revised_text == original
+    assert result.review is not None and result.review.passed

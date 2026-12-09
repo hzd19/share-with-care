@@ -89,6 +89,8 @@ class ConfirmationManager:
                 raise ConfirmationError("The draft did not pass review.")
 
             revised_text = draft.revised_text or ""
+            if review is not None and review.semantic_checked and text_hash != draft.draft_content_hash:
+                raise ConfirmationError("最终稿已修改，请点击左箭头重新检查最终稿")
             allowed_spans: set[str] = set()
             for risk in draft.risks:
                 span = risk.span_text

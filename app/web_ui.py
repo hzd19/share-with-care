@@ -512,16 +512,16 @@ class WebUIController:
                     status=CheckStatus.NEEDS_CLARIFICATION,
                     clarification_questions=["请输入待分享原文。"],
                 )
-            final_text = self._safe_text(response.revised_text or "")
-            passed = (
+            has_review = (
                 response.status in (CheckStatus.PASS_READY, CheckStatus.REVISION_SUGGESTED)
                 and response.review is not None
-                and response.review.passed
-                and bool(final_text.strip())
             )
+            final_text = self._safe_text(response.revised_text or "") if has_review else ""
+            passed = has_review and response.review.passed and bool(final_text.strip())
             status, result_html, annotated_html, diff = self._result(raw_text, response, passed)
         except Exception:
             response = CheckResponse(status=CheckStatus.BLOCKED_ERROR)
+            final_text = ""
             passed = False
             status, result_html, annotated_html, diff = self._result(raw_text, response, passed)
 
@@ -533,7 +533,7 @@ class WebUIController:
                     if passed:
                         self.confirmation_manager.register_draft(response, checked_scope=snapshot.audience_scope)
                         state.draft_id = response.draft_id
-                        state.final_text = final_text
+                    state.final_text = final_text
                 except Exception:
                     response = CheckResponse(status=CheckStatus.BLOCKED_ERROR)
                     status, result_html, annotated_html, diff = self._result(raw_text, response, False)
@@ -543,9 +543,12 @@ class WebUIController:
                 state.final_annotated_html = diff
                 state.pending_check = None
                 state.token_used_or_revoked = False
-                state.delivery_html = (
-                    '<p class="swc-receipt">请核对最终稿与目标渠道</p>' if state.can_confirm else ""
-                )
+                if state.can_confirm:
+                    state.delivery_html = '<p class="swc-receipt">请核对最终稿与目标渠道</p>'
+                elif state.final_text:
+                    state.delivery_html = '<p class="swc-receipt">请编辑待复查稿，再点击左箭头重新检查。</p>'
+                else:
+                    state.delivery_html = ""
             if self.audit_logger is not None:
                 audit_entry = AuditLogEntry(
                     audience_scope=(
@@ -1111,8 +1114,13 @@ def build_demo(controller: WebUIController | None = None) -> gr.Blocks:
             return gr.update(interactive=bool(text.strip()) and not current.checking)
 
         def draft_editor(current: _State, *, update_text: bool = True) -> dict:
-            editable = current.draft_id is not None and not current.sending
-            props = {"interactive": editable, "visible": not current.final_annotated_html}
+            awaiting_review = current.draft_id is None and bool(current.final_text.strip())
+            editable = (current.draft_id is not None or awaiting_review) and not current.sending
+            props = {
+                "interactive": editable,
+                "visible": not current.final_annotated_html,
+                "label": "待复查稿" if awaiting_review else "最终发送稿",
+            }
             if update_text:
                 props["value"] = current.final_text
             return gr.update(**props)
