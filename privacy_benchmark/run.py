@@ -77,8 +77,9 @@ def run_campus(args, profile, output):
         raise ValueError("modes 需要填写一个或多个模型标签，或 rules。")
     staged = args.staged or profile.get("staged", False)
     agent_v1 = profile.get("agent_v1", False) and not args.baseline
-    if staged and agent_v1:
-        raise ValueError("分阶段测评和 V1 智能体需要使用各自的运行配置。")
+    agent_v2 = profile.get("agent_v2", False) and not args.baseline
+    if sum(map(bool, (staged, agent_v1, agent_v2))) > 1:
+        raise ValueError("分阶段、V1 和 V2 测评需要使用各自的运行配置。")
     budget = profile.get("budget_seconds")
     if budget is not None and (not isinstance(budget, (float, int)) or budget <= 0):
         raise ValueError("budget_seconds 需要填写正数。")
@@ -87,6 +88,7 @@ def run_campus(args, profile, output):
         **profile,
         "staged": staged,
         "agent_v1": agent_v1,
+        "agent_v2": agent_v2,
         "case_count": len(cases),
         "cases_sha256": hashlib.sha256(cases_path.read_bytes()).hexdigest(),
     }
@@ -98,6 +100,8 @@ def run_campus(args, profile, output):
         command.append("--staged")
     if agent_v1:
         command.append("--agent-v1")
+    if agent_v2:
+        command.append("--agent-v2")
     if profile.get("case_details"):
         command += ["--details", output / "case_metrics.json"]
     env = os.environ | {
@@ -117,7 +121,7 @@ def main():
     campus = commands.add_parser("campus", help="校园用例的应用链路测评")
     modes = campus.add_mutually_exclusive_group()
     modes.add_argument("--staged", action="store_true", help="启用分阶段复查")
-    modes.add_argument("--baseline", action="store_true", help="关闭 V1 智能体并使用原先的单轮流程")
+    modes.add_argument("--baseline", action="store_true", help="使用原先的单轮流程")
     for command in (direct, campus):
         command.add_argument("--config", type=Path, help="使用指定的 JSON 配置")
         command.add_argument("--run-id", help="本次测评编号，例如 v1_smoke")

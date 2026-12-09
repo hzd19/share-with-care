@@ -1,4 +1,9 @@
-param([switch]$Staged, [switch]$Baseline)
+[CmdletBinding(DefaultParameterSetName = 'AgentV2')]
+param(
+    [Parameter(ParameterSetName = 'Staged')][switch]$Staged,
+    [Parameter(ParameterSetName = 'Baseline')][switch]$Baseline,
+    [Parameter(ParameterSetName = 'AgentV1')][switch]$AgentV1
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -15,7 +20,8 @@ $model = 'qwen3.5:9b-q4_K_M'
 $env:OLLAMA_BASE_URL = 'http://127.0.0.1:11434'
 $env:OLLAMA_MODEL = $model
 $env:OLLAMA_STAGED = if ($Staged) { '1' } else { '0' }
-$env:OLLAMA_AGENT_V1 = if ($Staged -or $Baseline) { '0' } else { '1' }
+$env:OLLAMA_AGENT_V1 = if ($AgentV1) { '1' } else { '0' }
+$env:OLLAMA_AGENT_V2 = if ($Staged -or $Baseline -or $AgentV1) { '0' } else { '1' }
 $env:OLLAMA_NUM_CTX = '4096'
 $env:OLLAMA_REQUEST_TIMEOUT = '120'
 $env:GRADIO_ANALYTICS_ENABLED = 'False'

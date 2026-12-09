@@ -97,6 +97,7 @@ def run_benchmark(
     *,
     staged: bool = False,
     agent_v1: bool = False,
+    agent_v2: bool = False,
     details: list[dict] | None = None,
 ) -> dict[str, dict[str, float]]:
     """Score literal substring matches, pooling item counts across cases."""
@@ -107,7 +108,9 @@ def run_benchmark(
         if mode == "rules":
             check = rules_check
         else:
-            config = replace(load_ollama_config_from_env(), model=mode, staged=staged, agent_v1=agent_v1)
+            config = replace(
+                load_ollama_config_from_env(), model=mode, staged=staged, agent_v1=agent_v1, agent_v2=agent_v2,
+            )
             check = PrivacyEngine(OllamaPrivacyClient(config)).check
         leaked_total = kept_total = review_passes = missing_drafts = usable_drafts = 0
         elapsed_ms = 0.0
@@ -181,6 +184,7 @@ def main() -> None:
     workflows = parser.add_mutually_exclusive_group()
     workflows.add_argument("--staged", action="store_true", help="Evaluate model modes with staged review")
     workflows.add_argument("--agent-v1", action="store_true", help="Evaluate the V1 agent")
+    workflows.add_argument("--agent-v2", action="store_true", help="Evaluate the V2 agent")
     parser.add_argument("--cases", type=Path, default=DEFAULT_CASES_PATH)
     parser.add_argument("--output", type=Path, help="结果文件路径，默认在 runs 下创建本次运行")
     parser.add_argument("--details", type=Path, help="写入逐条指标")
@@ -205,7 +209,9 @@ def main() -> None:
         parser.error("--details requires a new, distinct output path.")
 
     details = [] if args.details else None
-    results = run_benchmark(cases, modes, staged=args.staged, agent_v1=args.agent_v1, details=details)
+    results = run_benchmark(
+        cases, modes, staged=args.staged, agent_v1=args.agent_v1, agent_v2=args.agent_v2, details=details,
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", encoding="utf-8") as output:
         json.dump(results, output, indent=2)

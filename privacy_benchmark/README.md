@@ -21,6 +21,14 @@ conda run -n share-with-care-4060 python privacy_benchmark/run.py campus --check
 conda run -n share-with-care-4060 python -m pytest -q privacy_benchmark/tests
 ```
 
+### V2 智能体小测评
+
+V2 沿用 V1 的 16 条合成用例、模型和计分口径。整轮运行上限为 540 秒，输出仍包含汇总和逐条指标。[V2 配置](config/agent_v2_small.json) · [V2 与 V1 对照](baselines/agent_v2/README.md)
+
+```powershell
+conda run -n share-with-care-4060 python privacy_benchmark/run.py campus --config privacy_benchmark/config/agent_v2_small.json --run-id agent_v2_retest
+```
+
 ### V1 智能体小测评
 
 [V1 用例](data/agent_v1_cases.json) 固定 16 条合成校园消息，覆盖直接标识、健康与行程等隐私、授权保留以及正常内容原样通过。配置和参考数据使用同一模型及用例集。

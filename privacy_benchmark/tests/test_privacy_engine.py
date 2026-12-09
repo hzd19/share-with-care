@@ -91,6 +91,7 @@ def test_ollama_config_loads_dotenv_and_environment(monkeypatch: pytest.MonkeyPa
     monkeypatch.delenv("OLLAMA_NUM_CTX", raising=False)
     monkeypatch.delenv("OLLAMA_REQUEST_TIMEOUT", raising=False)
     monkeypatch.delenv("OLLAMA_AGENT_V1", raising=False)
+    monkeypatch.delenv("OLLAMA_AGENT_V2", raising=False)
     assert load_ollama_config_from_env() == OllamaConfig()
     load.assert_called_once_with()
 
@@ -103,6 +104,8 @@ def test_ollama_config_loads_dotenv_and_environment(monkeypatch: pytest.MonkeyPa
     assert load_ollama_config_from_env() == OllamaConfig(
         "http://localhost:12345", "test-model", staged=True, num_ctx=4096, request_timeout=120, agent_v1=True
     )
+    monkeypatch.setenv("OLLAMA_AGENT_V2", "1")
+    assert load_ollama_config_from_env().agent_v2 is True
 
 
 @pytest.mark.parametrize("base_url", [
@@ -446,3 +449,143 @@ def test_v1_holds_a_draft_with_an_unanchored_privacy_claim(post: Mock) -> None:
     assert response.revised_text == "周五15:00在报告厅集合。"
     assert response.review is not None and not response.review.passed
     assert "无法在原文定位" in response.review.info_loss_warnings[0]
+
+
+def test_v2_retries_truncated_plan_and_keeps_adjacent_work(post: Mock) -> None:
+    _respond(post, '{"redact": [')
+    truncated = post.return_value
+    truncated._content = b'{"done":true,"done_reason":"length","message":{"content":"{}"}}'
+    _respond(post, json.dumps({
+        "redact": [{"clause": 1, "text": "她下午去医院复诊", "category": "sensitive_attribute"}],
+        "preserve": [{"clause": 2, "text": "周四 18:30 乙组负责灯光"}],
+        "authorized_fields": [],
+    }))
+    post.side_effect = [truncated, post.return_value]
+    response = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(agent_v2=True))).check(
+        _request("她下午去医院复诊，周四18:30乙组负责灯光。")
+    )
+
+    assert response.revised_text == "周四18:30乙组负责灯光。"
+    assert response.review is not None and response.review.passed
+    limits = [call.kwargs["json"]["options"]["num_predict"] for call in post.call_args_list]
+    assert len(limits) == 2 and limits[1] > limits[0]
+
+
+def test_v2_retries_when_redaction_overlaps_a_preserved_fragment(post: Mock) -> None:
+    redaction = {"clause": 1, "text": "原负责人复诊后改由乙组接手", "category": "sensitive_attribute"}
+    protected = {"clause": 1, "text": "改由乙组接手"}
+    _stage_responses(
+        post,
+        {"redact": [redaction], "preserve": [protected], "authorized_fields": []},
+        {
+            "redact": [{**redaction, "text": "原负责人复诊后"}],
+            "preserve": [protected],
+            "authorized_fields": [],
+        },
+    )
+    response = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(agent_v2=True))).check(
+        _request("原负责人复诊后改由乙组接手。周五开会。")
+    )
+
+    assert response.revised_text == "改由乙组接手。周五开会。"
+    assert response.review is not None and response.review.passed
+    retry = json.loads(post.call_args.kwargs["json"]["messages"][1]["content"])["retry"]
+    assert "重叠" in retry[0]
+
+
+@pytest.mark.parametrize("authorized", [True, False])
+def test_v2_rule_exception_requires_authorization_and_applies_to_one_field(post: Mock, authorized: bool) -> None:
+    email = "support@example.invalid"
+    request = _request(f"官方邮箱{email}。私人电话{PHONE}。周五开会。")
+    request.context.authorization = AuthorizationStatus.AUTHORIZED if authorized else AuthorizationStatus.UNAUTHORIZED
+    plan = {
+        "redact": [],
+        "preserve": [{"clause": 1, "text": f"官方邮箱 {email}"}, {"clause": 3, "text": "周五开会"}],
+        "authorized_fields": [{"clause": 2, "text": PHONE}],
+    }
+    if authorized:
+        _stage_responses(post, {"allowed": [1]}, plan)
+    else:
+        _respond(post, json.dumps(plan))
+    response = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(agent_v2=True))).check(request)
+
+    assert response.revised_text is not None
+    assert (email in response.revised_text) is authorized
+    assert PHONE not in response.revised_text
+    assert "周五开会" in response.revised_text
+    assert response.review is not None and response.review.passed
+
+
+def test_v2_authorization_fallback_needs_complete_field_value(post: Mock) -> None:
+    request = _request(f"登记用学号 DEMO123456。私人电话{PHONE}。")
+    request.context.authorization = AuthorizationStatus.AUTHORIZED
+    _respond(post, "{}", status_code=503)
+    unavailable = post.return_value
+    _respond(post, json.dumps({
+        "redact": [{"clause": 2, "text": f"私人电话 {PHONE}", "category": "direct_identifier"}],
+        "preserve": [{"clause": 1, "text": "DEMO123456"}],
+        "authorized_fields": [{"clause": 1, "text": "DEMO123456"}, {"clause": 2, "text": "私人电话"}],
+    }))
+    post.side_effect = [unavailable, post.return_value]
+    response = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(agent_v2=True))).check(request)
+
+    assert response.revised_text == "登记用学号 DEMO123456。"
+    assert response.review is not None and response.review.passed
+    assert post.call_count == 2
+
+
+def test_v2_holds_an_authorized_field_with_a_conflicting_redaction(post: Mock) -> None:
+    request = _request(f"私人电话{PHONE}。周五开会。")
+    request.context.authorization = AuthorizationStatus.AUTHORIZED
+    plan = {
+        "redact": [{"clause": 1, "text": PHONE, "category": "direct_identifier"}],
+        "preserve": [{"clause": 2, "text": "周五开会"}],
+        "authorized_fields": [],
+    }
+    _stage_responses(post, {"allowed": [1]}, plan, plan)
+    response = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(agent_v2=True))).check(request)
+
+    assert response.revised_text is not None and PHONE not in response.revised_text
+    assert response.review is not None and not response.review.passed
+    assert post.call_count == 3
+
+
+def test_v2_accepts_a_preserved_phrase_joined_by_removing_private_text(post: Mock) -> None:
+    private = f"（私人电话{PHONE}）"
+    _respond(post, json.dumps({
+        "redact": [{"clause": 1, "text": private, "category": "direct_identifier"}],
+        "preserve": [{"clause": 1, "text": "交接卡在值班台"}],
+        "authorized_fields": [],
+    }))
+    response = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(agent_v2=True))).check(
+        _request(f"交接卡在{private}值班台。")
+    )
+
+    assert response.revised_text == "交接卡在值班台。"
+    assert response.review is not None and response.review.passed
+    assert post.call_count == 1
+
+
+def test_v2_retry_cannot_restore_a_detected_privacy_fragment(post: Mock) -> None:
+    redaction = {"clause": 1, "text": "原负责人复诊后改由乙组接手", "category": "sensitive_attribute"}
+    protected = {"clause": 1, "text": "改由乙组接手"}
+    _stage_responses(
+        post,
+        {"redact": [redaction], "preserve": [protected], "authorized_fields": []},
+        {"redact": [], "preserve": [protected], "authorized_fields": []},
+    )
+    response = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(agent_v2=True))).check(
+        _request("原负责人复诊后改由乙组接手。周五开会。")
+    )
+
+    assert response.revised_text == "周五开会。"
+    assert response.review is not None and not response.review.passed
+
+
+def test_v2_stops_after_two_model_failures(post: Mock) -> None:
+    post.side_effect = requests.Timeout
+    response = PrivacyEngine(OllamaPrivacyClient(OllamaConfig(agent_v2=True))).check(_request())
+
+    assert post.call_count == 2
+    assert response.status is CheckStatus.BLOCKED_ERROR
+    assert response.revised_text is None
