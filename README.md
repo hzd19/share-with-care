@@ -106,11 +106,23 @@ python app/web_ui.py
 
 打开 [http://127.0.0.1:7860](http://127.0.0.1:7860)，点击「载入示例」，选择「手动复制（微信 / QQ）」，点击「开始隐私检查」。核对最终稿与目标渠道，勾选确认，点击「确认并锁定」再点击「复制确认稿」，即可粘贴到微信或 QQ。**完整流程无需任何飞书配置。** 需要向飞书测试群实际发送时，可在本地 `.env` 中填写对应的 Webhook 和签名密钥。
 
-#### Windows RTX 4060 配置
+#### 模型档位与本地硬件门槛
 
-在安装了 Ollama、`qwen3.5:9b-q4_K_M` 和 `share-with-care-4060` Conda 环境的机器上，从项目目录运行 `./start-local.ps1`，然后在浏览器打开本地界面。脚本以 4,096 token 上下文启动隐私智能体 V2。
+本系统全部推理运行在用户本机（Ollama），可按设备配置在两档模型间自由切换：
 
-V2 在原文分句内定位敏感片段，保留独立的任务信息，并在计划无效或与必要信息冲突时重试一次。草稿通过规则复查后由用户确认。待复查稿可以在界面中编辑，点击左箭头重新检查后再确认。使用 `-AgentV1` 复现 V1，`-Baseline` 启动原单轮流程，`-Staged` 启动分阶段复查。[V2 测评分析](privacy_benchmark/baselines/agent_v2/README.md) · [V1 测评分析](privacy_benchmark/baselines/agent_v1/README.md)
+| 档位 | 推荐模型 | 建议硬件门槛 | 适用场景 |
+| :--- | :--- | :--- | :--- |
+| **轻量默认档** | `qwen3.5:4b` | 普通笔记本即可（8–16 GB 内存，无独显亦可；Apple Silicon / 入门独显体验更佳） | 零飞书配置快速上手、日常轻度检查 |
+| **高精度 V2 档** | `qwen3.5:9b-q4_K_M`（4,096 ctx） | **≥ 8 GB 显存独显**（如 RTX 4060 级别）或 **≥ 16 GB 统一内存 Apple Silicon Mac** | 启用隐私智能体 V2（分句限定 + 冲突重试），复现完整校园评测效果 |
+
+启用高精度 **Agent V2** 流程只需在启动前拉取 `qwen3.5:9b-q4_K_M` 并设置环境变量（macOS / Linux / Windows 通用）：
+
+```bash
+ollama pull qwen3.5:9b-q4_K_M
+OLLAMA_MODEL=qwen3.5:9b-q4_K_M OLLAMA_AGENT_V2=1 OLLAMA_NUM_CTX=4096 python app/web_ui.py
+```
+
+Windows 用户也可直接运行根目录的便捷脚本 `./start-local.ps1` 一键拉起（默认启动 V2，支持 `-AgentV1` / `-Baseline` / `-Staged` 参数复现不同历史流程）。详细评测对比见 [V2 测评分析](privacy_benchmark/baselines/agent_v2/README.md) · [V1 测评分析](privacy_benchmark/baselines/agent_v1/README.md)。
 
 #### V2 飞书企业自建应用机器人启动
 
@@ -233,11 +245,23 @@ python app/web_ui.py
 
 Open [http://127.0.0.1:7860](http://127.0.0.1:7860), click **载入示例** (Load example), select **手动复制（微信 / QQ）** (Manual copy), and click **开始隐私检查** (Start privacy check). Review the final draft and channel, check the acknowledgement box, click **确认并锁定** (Confirm and lock), then click **复制确认稿** (Copy confirmed draft). Paste the draft into WeChat or QQ. **The full workflow requires zero Feishu configuration.** For optional live delivery to a Feishu test group, fill in its Webhook and signing secret in your local `.env`.
 
-#### Windows RTX 4060 Setup (Agent V2)
+#### Model Tiers & Hardware Requirements
 
-On a Windows machine with Ollama, `qwen3.5:9b-q4_K_M`, and the `share-with-care-4060` Conda environment, run `./start-local.ps1` from the repository root and open the local web UI. The script launches Privacy Agent V2 with a 4,096-token context window.
+All privacy inference runs locally via Ollama. Choose a model tier based on your hardware:
 
-V2 locates sensitive spans within original clauses, preserves independent task details, and retries once with feedback if a plan is invalid or conflicts with essential information. Use `-AgentV1`, `-Baseline`, or `-Staged` to reproduce earlier pipelines. [V2 Benchmark Analysis](privacy_benchmark/baselines/agent_v2/README.md) · [V1 Benchmark Analysis](privacy_benchmark/baselines/agent_v1/README.md)
+| Tier | Recommended Model | Suggested Hardware | Best For |
+| :--- | :--- | :--- | :--- |
+| **Lightweight (Default)** | `qwen3.5:4b` | Standard laptop (8–16 GB RAM, CPU/iGPU works; Apple Silicon or entry GPU recommended) | Zero-Feishu quick start & everyday drafting |
+| **High-Precision (Agent V2)** | `qwen3.5:9b-q4_K_M` (4,096 ctx) | **≥ 8 GB VRAM GPU** (e.g., RTX 4060 class) or **Apple Silicon Mac with ≥ 16 GB unified memory** | Full Agent V2 (clause-scoped editing + conflict retry) & benchmark reproduction |
+
+To run **Agent V2** on macOS, Linux, or Windows:
+
+```bash
+ollama pull qwen3.5:9b-q4_K_M
+OLLAMA_MODEL=qwen3.5:9b-q4_K_M OLLAMA_AGENT_V2=1 OLLAMA_NUM_CTX=4096 python app/web_ui.py
+```
+
+Windows users can alternatively run `./start-local.ps1` (launches V2 by default; supports `-AgentV1`, `-Baseline`, and `-Staged` switches). See [V2 Benchmark Analysis](privacy_benchmark/baselines/agent_v2/README.md) · [V1 Benchmark Analysis](privacy_benchmark/baselines/agent_v1/README.md).
 
 #### V2 Feishu Self-Built App Bot
 
