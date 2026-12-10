@@ -707,23 +707,31 @@ def create_default_controller() -> WebUIController:
 
 _CSS = """
 .gradio-container {
-    --swc-bg: #f5f6f2;
+    --swc-bg: #f3f6fb;
     --swc-surface: #ffffff;
-    --swc-control: #f8f9f7;
-    --swc-control-border: #d5ddd7;
-    --swc-ink: #172b36;
-    --swc-muted: #52646c;
-    --swc-teal: #12685b;
-    --swc-border: #dce3dd;
-    --swc-focus: 0 0 0 3px rgba(18, 104, 91, .12);
+    --swc-control: #f6f9fd;
+    --swc-control-border: #cfdbe9;
+    --swc-ink: #142238;
+    --swc-muted: #4b5d75;
+    --swc-teal: #2563eb;
+    --swc-border: #d8e1ee;
+    --swc-focus: 0 0 0 3px rgba(37, 99, 235, .14);
     --body-background-fill: var(--swc-bg);
     --body-text-color: var(--swc-ink);
     --block-label-text-color: var(--swc-muted);
     --input-background-fill: var(--swc-control);
     --input-border-color: var(--swc-control-border);
     --background-fill-primary: var(--swc-surface);
+    --color-accent: var(--swc-teal);
+    --color-accent-soft: #e5eefb;
+    --checkbox-background-color-selected: var(--swc-teal);
+    --checkbox-border-color-selected: var(--swc-teal);
+    --checkbox-border-color-focus: var(--swc-teal);
+    --input-border-color-focus: var(--swc-teal);
     --font: "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
-    background: var(--swc-bg) !important;
+    background: radial-gradient(64rem 38rem at 82% -8%, rgba(37, 99, 235, 0.058), transparent 64%),
+                radial-gradient(46rem 32rem at 14% 104%, rgba(56, 189, 248, 0.04), transparent 62%),
+                var(--swc-bg) !important;
     color: var(--swc-ink);
     font-family: var(--font);
     padding: 0 !important;
@@ -762,7 +770,11 @@ _CSS = """
     position: relative; z-index: 1;
     height: clamp(640px, calc(100dvh - 86px), 880px); box-sizing: border-box; padding: 20px; gap: 14px;
     display: flex; flex-direction: column; min-width: 0 !important;
-    background: var(--swc-surface); border: 1px solid var(--swc-border); border-radius: 14px;
+    border-radius: 16px;
+    background: linear-gradient(180deg, #ffffff 0%, #fcfdff 100%);
+    border: 1px solid rgba(208, 220, 236, 0.94);
+    box-shadow: 0 1px 2px rgba(20, 34, 56, 0.04), 0 12px 30px rgba(20, 34, 56, 0.06),
+                inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
 #swc-workspace .form, #swc-workspace .block, #swc-workspace .wrap-inner {
     border: 0 !important; background: transparent !important;
@@ -795,10 +807,9 @@ _CSS = """
 :is(#swc-edit-raw, #swc-edit-final) {
     flex: 0 0 auto; height: 26px; min-height: 0; padding: 0 10px;
     border: 1px solid var(--swc-border); border-radius: 999px;
-    background: #eef2ee; color: var(--swc-muted); box-shadow: none;
+    color: var(--swc-muted);
     font-size: 12.5px; white-space: nowrap;
 }
-:is(#swc-edit-raw, #swc-edit-final):hover { background: #e4ebe5; }
 #swc-transfer-slot {
     position: relative; z-index: 30;
     flex: 0 0 36px !important; width: 36px !important;
@@ -807,21 +818,26 @@ _CSS = """
 }
 #swc-recheck-final {
     width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 0;
-    border-radius: 50%; background: var(--swc-surface); border: 1px solid var(--swc-control-border);
-    color: var(--swc-ink); font-size: 16px; line-height: 1; position: relative; overflow: visible;
+    border-radius: 50%; border: 1px solid var(--swc-control-border);
+    background: linear-gradient(180deg, #ffffff 0%, #f3f7fc 100%);
+    box-shadow: 0 4px 12px rgba(20, 34, 56, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    color: var(--swc-teal); font-size: 16px; line-height: 1; position: relative; overflow: visible;
 }
 #swc-recheck-final:enabled:is(:hover, :focus-visible) {
-    border-color: var(--swc-teal); color: var(--swc-teal); background: #ebf5ee;
+    border-color: var(--swc-teal); color: #1d4ed8;
+    box-shadow: var(--swc-focus), 0 4px 12px rgba(37, 99, 235, 0.12),
+                inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
 #swc-recheck-final:disabled {
-    opacity: 1; cursor: not-allowed; background: #f2f4f2; border-color: #e2e8e3; color: #a3b1b8;
+    opacity: 1; cursor: not-allowed; background: var(--swc-control);
+    border-color: var(--swc-border); color: #8a9ab0; box-shadow: none;
 }
 #swc-recheck-final::after {
     content: "将最终稿覆盖至左侧原文并重新检查";
     position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
-    background: #172b36; color: #ffffff; font-size: 12px; padding: 5px 10px;
+    background: var(--swc-ink); color: #ffffff; font-size: 12px; padding: 5px 10px;
     border-radius: 6px; white-space: nowrap; pointer-events: none; opacity: 0; z-index: 40;
-    box-shadow: 0 4px 12px rgba(23, 43, 54, .16);
+    box-shadow: 0 4px 12px rgba(20, 34, 56, .16);
 }
 #swc-recheck-final:disabled::after { content: "生成最终稿后可覆盖至左侧重检"; }
 #swc-recheck-final:is(:hover, :focus-visible)::after { opacity: 1; }
@@ -835,13 +851,13 @@ _CSS = """
 .swc-pill {
     display: inline-flex; gap: 6px; align-items: center; white-space: nowrap;
     border-radius: 999px; padding: 2px 9px; font-size: 12.5px; font-weight: 600;
-    color: var(--swc-muted); background: #eef2ee;
+    color: var(--swc-muted); background: #edf2f9;
 }
-.swc-pill.swc-ok { background: #ebf5ee; color: #125444; }
+.swc-pill.swc-ok { background: #e5f4ed; color: #0f513f; }
 .swc-pill.swc-warn { background: #fdf3e7; color: #7a4b15; }
 .swc-pill.swc-error { background: #fff0ee; color: #84382e; }
 .swc-pill.swc-loading::before {
-    content: ""; width: 6px; height: 6px; border-radius: 50%; background: #64887e;
+    content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--swc-teal);
     animation: swc-pulse 1.6s ease-in-out infinite;
 }
 
@@ -859,10 +875,11 @@ _CSS = """
 #swc-workspace :is(textarea, .swc-purpose input, .swc-metadata .wrap:has(> .wrap-inner), .swc-annotated-surface),
 #swc-example .wrap:has(> .wrap-inner) {
     box-sizing: border-box; border: 1px solid var(--swc-control-border);
-    background: var(--swc-control); border-radius: 10px; box-shadow: none;
+    background: var(--swc-control); border-radius: 10px;
+    box-shadow: inset 0 1px 2px rgba(20, 34, 56, 0.03);
     color: var(--swc-ink);
 }
-#swc-workspace :is(textarea:focus, .swc-purpose input:focus, .swc-metadata .wrap:has(> .wrap-inner)),
+#swc-workspace :is(textarea:focus, .swc-purpose input:focus, .swc-metadata .wrap:has(> .wrap-inner):focus-within),
 #swc-example .wrap:has(> .wrap-inner):focus-within {
     background: var(--swc-surface); border-color: var(--swc-teal); box-shadow: var(--swc-focus); outline: 0;
 }
@@ -892,20 +909,37 @@ _CSS = """
 }
 #swc-workspace .swc-actions { height: 40px; flex: 0 0 40px; gap: 8px; margin-top: auto; }
 #swc-workspace .swc-actions button, #swc-examples button {
-    background: #eef2ee; color: var(--swc-ink); border: 1px solid var(--swc-control-border);
-    border-radius: 10px; box-shadow: none; white-space: nowrap;
-    transition: none;
+    color: var(--swc-ink); border: 1px solid var(--swc-control-border);
+    border-radius: 10px; white-space: nowrap;
 }
-#swc-workspace .swc-actions button:hover, #swc-examples button:hover { background: #e4ebe5; }
+#swc-workspace .swc-actions button, #swc-examples button, :is(#swc-edit-raw, #swc-edit-final) {
+    background: linear-gradient(180deg, #ffffff 0%, #edf3fa 100%);
+    box-shadow: 0 1px 2px rgba(20, 34, 56, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    transition: background 150ms ease, box-shadow 150ms ease, transform 120ms ease;
+}
+#swc-workspace .swc-actions button:enabled:hover, #swc-examples button:enabled:hover,
+:is(#swc-edit-raw, #swc-edit-final):enabled:hover {
+    background: linear-gradient(180deg, #ffffff 0%, #e5eefb 100%);
+    box-shadow: 0 2px 5px rgba(20, 34, 56, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
 #swc-workspace .swc-actions button.swc-primary:enabled {
-    background: var(--swc-teal); color: white; border-color: var(--swc-teal);
+    background: linear-gradient(180deg, #2c69e8 0%, #1e54cc 100%);
+    color: white; border-color: #1c4ec0;
+    box-shadow: 0 3px 10px rgba(37, 99, 235, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
-#swc-workspace .swc-actions button.swc-primary:enabled:hover { background: #0e5248; }
+#swc-workspace .swc-actions button.swc-primary:enabled:hover {
+    background: linear-gradient(180deg, #265fd4 0%, #1948b5 100%);
+    border-color: #1640a1;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
 #swc-workspace .swc-actions button:disabled {
-    background: #eef2ee; color: var(--swc-muted); border-color: var(--swc-control-border); opacity: .63;
+    background: #edf2f9; color: var(--swc-muted); border-color: var(--swc-control-border);
+    box-shadow: none; opacity: .63;
 }
-#swc-workspace .swc-actions button:focus-visible, #swc-examples button:focus-visible {
-    outline: none; box-shadow: var(--swc-focus);
+#swc-workspace .swc-actions button:enabled:focus-visible,
+#swc-workspace .swc-actions button.swc-primary:enabled:focus-visible,
+#swc-examples button:enabled:focus-visible, :is(#swc-edit-raw, #swc-edit-final):enabled:focus-visible {
+    outline: 2px solid #2563eb; outline-offset: 2px; box-shadow: var(--swc-focus);
 }
 
 #swc-workspace #swc-result {
@@ -925,19 +959,19 @@ _CSS = """
 .swc-result ul { padding-left: 19px; }
 .swc-result li + li { margin-top: 5px; }
 .swc-review, .swc-receipt.swc-warn { color: #7a4b15; }
-.swc-receipt.swc-ok { color: #125444; }
+.swc-receipt.swc-ok { color: #0f513f; }
 .swc-mark { background: #fde9cf; color: #7a4b15; border-radius: 4px; padding: 0 2px; }
 .swc-mark.swc-sev-high { background: #fdecec; color: #8f2d24; }
 .swc-badge {
     display: inline-grid; place-items: center; min-width: 1.4em; height: 1.4em; padding-inline: .2em;
-    border-radius: 50%; background: #b56c30; color: #fff;
+    border-radius: 50%; background: #a15a12; color: #fff;
     font-size: .75em; font-weight: 700; line-height: 1; box-sizing: border-box;
 }
 .swc-badge.swc-sev-high { background: #c53b2d; }
 .swc-mark .swc-badge { margin-inline-start: .2em; }
 .swc-diff-replace { background: #e5f4ed; color: #0f513f; border-radius: 4px; padding: 0 2px; }
 .swc-diff-omitted {
-    display: inline-block; background: #f3f5f3; border: 1px dashed #d0d8d2; color: #687a82;
+    display: inline-block; background: #e9eff8; border: 1px dashed #b4c5dc; color: var(--swc-muted);
     border-radius: 999px; padding: 0 6px; font-size: .88em; white-space: nowrap;
 }
 :is(.swc-diff-replace, .swc-diff-omitted) .swc-badge { margin-inline-start: .2em; }
@@ -947,7 +981,7 @@ _CSS = """
 .swc-kept-tag { color: var(--swc-muted); font-weight: 600; }
 .swc-skeleton-bar, .swc-skeleton-lines span {
     display: block; border-radius: 999px;
-    background: linear-gradient(100deg, #e8ede8 25%, #f2f5f1 50%, #e8ede8 75%);
+    background: linear-gradient(100deg, #e7eef8 25%, #f2f6fc 50%, #e7eef8 75%);
     background-size: 220% 100%;
     animation: swc-shimmer 2.1s linear infinite;
 }
@@ -966,6 +1000,7 @@ _CSS = """
     height: 24px; flex: 0 0 24px;
 }
 #swc-workspace .swc-ack-row label { min-height: 24px; align-items: center; }
+#swc-workspace .swc-ack-row input { accent-color: var(--swc-teal); }
 #swc-workspace .swc-footer {
     height: 44px; flex: 0 0 44px; display: flex; align-items: center;
     font-size: 12.5px; line-height: 17px; color: var(--swc-muted);

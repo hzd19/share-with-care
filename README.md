@@ -68,7 +68,7 @@ flowchart LR
 | **可解释性** | 每条修改建议均标出原文风险片段与具体依据，并附“保留 / 省略”摘要。 |
 | **安全与可靠性** | 后端隔离发送凭据；未确认/改稿/非法目标自动拦截；模型或接口故障时 fail-closed 停止并提示。 |
 | **人类负责制** | Agent 只提供建议，最终分享决策与发送动作由用户显式确认完成。 |
-| **公平性与评测** | 离线评测覆盖 **TAB**、**PII Bench ZH**、**PrivacyLens**，并结合角色/表达配对测试检验误判差异。 |
+| **公平性与评测** | 离线评测覆盖 **16 条固定合成校园用例**（含性别/称谓配对测试）及 **3,499 条公开语料**（**PII-Bench-ZH Chat**、**RedacBench**），检验隐私清除、必要信息保留与误判差异。 |
 
 ---
 
@@ -195,7 +195,7 @@ flowchart LR
 | **Explainability** | Highlights risky spans with explicit reasons plus a concise kept/omitted summary. |
 | **Safety & Reliability** | Backend credential isolation; strict send gating; fail-closed behavior on model/API errors. |
 | **Accountability** | The agent advises; the user explicitly verifies and authorizes every outbound message. |
-| **Fairness & Evaluation** | Offline evaluation with **TAB**, **PII Bench ZH**, **PrivacyLens**, plus paired fairness tests across roles/phrasings. |
+| **Fairness & Evaluation** | Offline evaluation on **16 fixed synthetic campus cases** (including paired gender/role tests) and **3,499 public benchmark samples** (**PII-Bench-ZH Chat**, **RedacBench**) to verify privacy removal, utility retention, and disparity. |
 
 ---
 
@@ -232,6 +232,12 @@ python app/web_ui.py
 ```
 
 Open [http://127.0.0.1:7860](http://127.0.0.1:7860), click **载入示例** (Load example), select **手动复制（微信 / QQ）** (Manual copy), and click **开始隐私检查** (Start privacy check). Review the final draft and channel, check the acknowledgement box, click **确认并锁定** (Confirm and lock), then click **复制确认稿** (Copy confirmed draft). Paste the draft into WeChat or QQ. **The full workflow requires zero Feishu configuration.** For optional live delivery to a Feishu test group, fill in its Webhook and signing secret in your local `.env`.
+
+#### Windows RTX 4060 Setup (Agent V2)
+
+On a Windows machine with Ollama, `qwen3.5:9b-q4_K_M`, and the `share-with-care-4060` Conda environment, run `./start-local.ps1` from the repository root and open the local web UI. The script launches Privacy Agent V2 with a 4,096-token context window.
+
+V2 locates sensitive spans within original clauses, preserves independent task details, and retries once with feedback if a plan is invalid or conflicts with essential information. Use `-AgentV1`, `-Baseline`, or `-Staged` to reproduce earlier pipelines. [V2 Benchmark Analysis](privacy_benchmark/baselines/agent_v2/README.md) · [V1 Benchmark Analysis](privacy_benchmark/baselines/agent_v1/README.md)
 
 #### V2 Feishu Self-Built App Bot
 
